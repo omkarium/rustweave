@@ -1,0 +1,7 @@
+node_modules/
+dist/
+src/wasm/
+rust/target/
+.vite/
+*.local
+.DS_Store
