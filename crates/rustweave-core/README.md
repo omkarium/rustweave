@@ -124,7 +124,8 @@ println!("{output}");
 ## Expressions, `do`, and `match`
 
 The engine supports `if`/`else`, `default`, `as`, `is`, lambdas, `$`/`$$`, safe selectors,
-multi-value, descendant, key-value, attribute, and filter selectors, postfix `!` assertions,
+multi-value, descendant, descendant multi-value, key-value, attribute, and filter selectors,
+postfix `!` assertions,
 ranges, string interpolation, array cons, dynamic keys, trailing commas, `do` blocks, and
 `match`/`case` with type, named-literal, guard, regex-capture, array, object, and `else` arms.
 
@@ -173,7 +174,9 @@ assert!(rustweave_core::run("notAFunction(1)", &[]).is_err());
 - User-defined `type` aliases over built-in, object, array, union, intersection, nested, and
   forward-referenced types, with generic parameters, `as` coercion, and structural `is` checks.
 - `ns` prefix declarations in headers and `do` blocks, `prefix#name` keys, and XML namespace
-  declarations.
+  declarations, including element attributes written with `key @(...)` or a wholesale object.
+- Recursive `mask` updates, `update { case ... }` rules, named-zone `DateTime >>` shifts, and
+  canonical title-case month names for formatted dates.
 - JSON, CSV, XML, YAML, text, and binary input and output, with reader and writer options.
 - Output format IDs `json`, `csv`, `xml`, `dw`, and `text`, plus `output ... with writer`.
 - Exact decimal numbers, arrays, objects, lambdas, `do`, `match`, `using`, object spread, value

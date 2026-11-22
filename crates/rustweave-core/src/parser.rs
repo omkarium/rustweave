@@ -795,8 +795,14 @@ impl Parser {
                 }
                 Token::DotDot => {
                     self.advance();
-                    let name = self.key_name()?;
-                    left = Expr::DescendantSelect(Box::new(left), name);
+                    if matches!(self.peek(), Token::Op(op) if op == "*") {
+                        self.advance();
+                        let name = self.key_name()?;
+                        left = Expr::DescendantMulti(Box::new(left), name);
+                    } else {
+                        let name = self.key_name()?;
+                        left = Expr::DescendantSelect(Box::new(left), name);
+                    }
                 }
                 Token::Question => {
                     self.advance();
@@ -942,6 +948,18 @@ impl Parser {
                         }
                         self.advance();
                         left = self.parse_match(left)?;
+                    } else if name == "update"
+                        && matches!(self.tokens.get(self.pos + 1), Some(Token::LBrace))
+                        && matches!(
+                            self.tokens.get(self.pos + 2),
+                            Some(Token::Ident(word)) if word == "case"
+                        )
+                    {
+                        if 20 < min_bp {
+                            break;
+                        }
+                        self.advance();
+                        left = self.parse_update_cases(left)?;
                     } else if is_reserved(&name) {
                         break;
                     } else if name == "with" && is_with_call(&left) {
@@ -1501,6 +1519,52 @@ impl Parser {
         Ok(index)
     }
 
+    /// Parses `update { case ... -> ... }` rules.
+    fn parse_update_cases(&mut self, target: Expr) -> Result<Expr, DwError> {
+        self.expect(Token::LBrace)?;
+        let mut rules = Vec::new();
+        while self.ident() == Some("case") {
+            self.advance();
+            let binding = if matches!(self.peek(), Token::Ident(word) if word != "at") {
+                match self.advance() {
+                    Token::Ident(name) => Some(name),
+                    _ => unreachable!(),
+                }
+            } else {
+                None
+            };
+            if binding.is_some() {
+                if self.ident() != Some("at") {
+                    return Err(self.error("expected 'at' in update case"));
+                }
+                self.advance();
+            }
+            let mut path = Vec::new();
+            while self.peek() == &Token::Dot {
+                self.advance();
+                path.push(self.key_name()?);
+            }
+            if path.is_empty() {
+                return Err(self.error("update case requires a path"));
+            }
+            self.expect(Token::Arrow)?;
+            let body = self.parse_expr(0)?;
+            rules.push(crate::ast::UpdateRule {
+                binding,
+                path,
+                body,
+            });
+            if self.peek() == &Token::Comma {
+                self.advance();
+            }
+        }
+        if rules.is_empty() {
+            return Err(DwError::new("update block requires a case rule"));
+        }
+        self.expect(Token::RBrace)?;
+        Ok(Expr::UpdateCases(Box::new(target), rules))
+    }
+
     /// Parses `using (name = expression, ...) body`.
     fn parse_using(&mut self) -> Result<Expr, DwError> {
         self.advance();
@@ -1677,7 +1741,7 @@ impl Parser {
             return Ok(Expr::Object(entries));
         }
         loop {
-            let key = match self.peek().clone() {
+            let (key, attributes) = match self.peek().clone() {
                 Token::Ident(name) => {
                     self.advance();
                     let key = if self.peek() == &Token::Hash {
@@ -1694,10 +1758,7 @@ impl Parser {
                     } else {
                         name
                     };
-                    if self.peek() != &Token::Colon {
-                        return Err(self.error("expected ':' after key"));
-                    }
-                    Expr::String(key)
+                    (Expr::String(key), self.parse_object_attributes()?)
                 }
                 Token::Str(text) => {
                     self.advance();
@@ -1715,33 +1776,27 @@ impl Parser {
                     } else {
                         text
                     };
-                    if self.peek() != &Token::Colon {
-                        return Err(self.error("expected ':' after key"));
-                    }
-                    Expr::String(key)
+                    (Expr::String(key), self.parse_object_attributes()?)
                 }
                 Token::Number(text) => {
                     self.advance();
-                    if self.peek() != &Token::Colon {
-                        return Err(self.error("expected ':' after key"));
-                    }
-                    Expr::String(text)
+                    (Expr::String(text), self.parse_object_attributes()?)
                 }
                 Token::LParen => {
                     self.advance();
                     let key = self.parse_expr(0)?;
                     self.expect(Token::RParen)?;
-                    if self.peek() != &Token::Colon {
-                        return Err(self.error("expected ':' after key"));
-                    }
-                    key
+                    (key, self.parse_object_attributes()?)
                 }
                 _ => return Err(self.error("expected object key")),
             };
+            if self.peek() != &Token::Colon {
+                return Err(self.error("expected ':' after key"));
+            }
             self.advance();
             let value = self.parse_expr(0)?;
             if matches!(self.peek(), Token::Op(op) if op == "~") {
-                if !entries.is_empty() {
+                if !entries.is_empty() || attributes.is_some() {
                     return Err(self.error("object spread requires exactly one head entry"));
                 }
                 self.advance();
@@ -1753,7 +1808,7 @@ impl Parser {
                     Box::new(tail),
                 ));
             }
-            entries.push((key, value));
+            entries.push((key, value, attributes));
             match self.peek().clone() {
                 Token::Comma => {
                     self.advance();
@@ -1768,6 +1823,63 @@ impl Parser {
                 }
                 _ => return Err(self.error("expected ',' or '}'")),
             }
+        }
+        Ok(Expr::Object(entries))
+    }
+
+    /// Parses an optional `@(object)` attribute block after an object key.
+    fn parse_object_attributes(&mut self) -> Result<Option<Expr>, DwError> {
+        if self.peek() != &Token::At {
+            return Ok(None);
+        }
+        self.advance();
+        self.expect(Token::LParen)?;
+        let attributes = if self.attribute_entry_ahead() {
+            self.parse_attribute_entries()?
+        } else {
+            self.parse_expr(0)?
+        };
+        self.expect(Token::RParen)?;
+        Ok(Some(attributes))
+    }
+
+    /// Reports whether the attribute block starts with `key: value` entries.
+    fn attribute_entry_ahead(&self) -> bool {
+        matches!(
+            (self.tokens.get(self.pos), self.tokens.get(self.pos + 1)),
+            (
+                Some(Token::Ident(_) | Token::Str(_) | Token::Number(_)),
+                Some(Token::Colon)
+            )
+        )
+    }
+
+    /// Parses `key: value` attribute entries without surrounding braces.
+    fn parse_attribute_entries(&mut self) -> Result<Expr, DwError> {
+        let mut entries = Vec::new();
+        loop {
+            let key = match self.advance() {
+                Token::Ident(name) | Token::Str(name) | Token::Number(name) => name,
+                other => {
+                    return Err(DwError::new(format!(
+                        "expected attribute name, found {other:?}"
+                    )))
+                }
+            };
+            if self.peek() != &Token::Colon {
+                return Err(self.error("expected ':' after attribute name"));
+            }
+            self.advance();
+            let value = self.parse_expr(0)?;
+            entries.push((Expr::String(key), value, None));
+            if self.peek() == &Token::Comma {
+                self.advance();
+                if self.peek() == &Token::RParen {
+                    break;
+                }
+                continue;
+            }
+            break;
         }
         Ok(Expr::Object(entries))
     }

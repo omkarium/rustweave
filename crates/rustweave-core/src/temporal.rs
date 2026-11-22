@@ -118,9 +118,32 @@ impl Zone {
     }
 }
 
+/// Reports whether a parsed zone has a known offset or name.
+pub fn zone_is_known(zone: &Zone) -> bool {
+    match zone {
+        Zone::Offset { .. } => true,
+        Zone::Named(name) => named_zone_offset(name).is_some(),
+    }
+}
+
 fn named_zone_offset(name: &str) -> Option<i32> {
     match name {
         "UTC" | "GMT" | "Etc/UTC" | "Etc/GMT" => Some(0),
+        "WET" => Some(0),
+        "WEST" | "BST" => Some(3600),
+        "CET" => Some(3600),
+        "CEST" => Some(2 * 3600),
+        "EET" => Some(2 * 3600),
+        "EEST" => Some(3 * 3600),
+        "EST" => Some(-5 * 3600),
+        "EDT" => Some(-4 * 3600),
+        "CST" => Some(-6 * 3600),
+        "CDT" => Some(-5 * 3600),
+        "MST" => Some(-7 * 3600),
+        "MDT" => Some(-6 * 3600),
+        "PST" => Some(-8 * 3600),
+        "PDT" => Some(-7 * 3600),
+        "JST" => Some(9 * 3600),
         "America/New_York" | "America/Toronto" | "America/Detroit" => Some(-5 * 3600),
         "America/Chicago" | "America/Mexico_City" => Some(-6 * 3600),
         "America/Denver" | "America/Edmonton" => Some(-7 * 3600),

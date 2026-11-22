@@ -8,6 +8,9 @@ use crate::number::Number;
 use crate::temporal::{Date, DateTime, LocalDateTime, LocalTime, Period, Time, Zone};
 use crate::types::TypeValue;
 
+/// Metadata key used to carry XML element attributes.
+pub const XML_ATTRIBUTES_KEY: &str = "__xml_attributes__";
+
 /// A runtime value.
 ///
 /// Objects preserve insertion order and may contain duplicate keys.

@@ -664,7 +664,8 @@ pub fn call(name: &str, args: &[RValue]) -> Result<Value, DwError> {
         "attr" => value_path_element(args, "Attribute"),
         "field" => value_path_element(args, "Object"),
         "index" => value_index(args),
-        "mask" | "update" => update_value(args),
+        "update" => update_value(args),
+        "mask" => mask_value(args),
         "acos" => inverse_trig(args, |value| value.acos()),
         "asin" => inverse_trig(args, |value| value.asin()),
         "atan" => Ok(math_result(number_f64(args, 0)?.atan())),
@@ -4748,6 +4749,48 @@ fn set_at(value: &Value, selector: &Value, new: Value) -> Result<Value, DwError>
             }
         }
         _ => Err(DwError::new("cannot update this value with the selector")),
+    }
+}
+
+fn mask_value(args: &[RValue]) -> Result<Value, DwError> {
+    let target = value(args, 0)?.clone();
+    let key = string(args, 1)?;
+    let updater = args
+        .get(2)
+        .ok_or_else(|| DwError::new("missing mask value"))?;
+    let mut index = 0usize;
+    mask_recursive(&target, &key, updater, &mut index)
+}
+
+fn mask_recursive(
+    value: &Value,
+    key: &str,
+    updater: &RValue,
+    index: &mut usize,
+) -> Result<Value, DwError> {
+    match value {
+        Value::Object(entries) => {
+            let mut out = Vec::with_capacity(entries.len());
+            for (name, item) in entries {
+                let item = if name == key {
+                    let position = *index;
+                    *index += 1;
+                    apply_updater(updater, item, position)?
+                } else {
+                    mask_recursive(item, key, updater, index)?
+                };
+                out.push((name.clone(), item));
+            }
+            Ok(Value::Object(out))
+        }
+        Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(mask_recursive(item, key, updater, index)?);
+            }
+            Ok(Value::Array(out))
+        }
+        other => Ok(other.clone()),
     }
 }
 

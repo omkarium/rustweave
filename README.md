@@ -169,9 +169,9 @@ A script may start with a header containing `%dw 2.0`, `output` with a MIME type
 If there is no header, the whole text is the body. Expressions include:
 
 - `null`, booleans, numbers, strings, arrays, and objects
-- variable references, single and safe selections, multi-value `.*key`, descendant `..key`,
-  key-value `.&key`, XML attribute `.@key`/`.@`, filter `[?(predicate)]`, indexing, postfix
-  `!` assertions, and calls
+- variable references, single and safe selections, multi-value `.*key`, descendant `..key` and
+  descendant multi-value `..*key`, key-value `.&key`, XML attribute `.@key`/`.@`, filter
+  `[?(predicate)]`, indexing, postfix `!` assertions, and calls
 - infix function calls
 - `if`/`else`, `default`, `as`, `is`, and lambdas
 - `$` and `$$` implicit lambda parameters
@@ -184,7 +184,10 @@ If there is no header, the whole text is the body. Expressions include:
 - user-defined `type` aliases over built-in, object, array, union, intersection, nested, and
   forward-referenced types, with `as` coercion and structural `is` checks
 - `ns` prefix declarations and `prefix#name` object keys
-- `update` expressions in the form `value update selector with newValue`
+- `update` expressions in the form `value update selector with newValue` and `update { case ... }`
+  rules for single-value paths
+- recursive `mask` replacements at every object depth, including values inside arrays
+- `DateTime >>` with a time-zone literal or a named time-zone string
 - `match`/`case` with type, named-literal, guard, regex-capture, `[head ~ tail]`, `[]`,
   `{key: value ~ tail}`, and `{}` patterns, plus an optional `else` arm
 - `do` blocks with local `var`, `fun`, `type`, and `ns` declarations and any body expression,
@@ -201,7 +204,9 @@ If there is no header, the whole text is the body. Expressions include:
 - the `json`, `csv`, `xml`, `yaml`, `dw`, `text`, `urlencoded`, `properties`, and `ndjson` output
   format IDs, plus `output ... with writer`
 
-Object types enforce required fields and field types during `as`; optional fields may be absent and
+XML element keys may carry attributes with `key @(name: value): value` or a wholesale object with
+`key @((source.@)): value`. Attributes keep declaration order, scalar values are written as text,
+and JSON output ignores them. Object types enforce required fields and field types during `as`; optional fields may be absent and
 extra fields are kept. Array element types are not checked by `as` or `is`. A union coerces to a
 member when needed and `is` is structural. Namespace prefixes affect XML output only: XML emits
 matching `xmlns` declarations and JSON drops the prefix. The writer after `with` determines the
@@ -398,7 +403,9 @@ output application/json
 ```
 
 Module-by-module examples with full scripts, commands, and expected output are in
-[`examples/`](examples/), including combined scenarios that use several modules at once.
+[`examples/`](examples/), including combined scenarios, language guides, and recipe guides for
+navigation, defaults, reshaping, dates, type-driven formatting, XML shape, strings, directives, and
+formats.
 
 ## Structured formats
 
@@ -434,7 +441,8 @@ and `recordSeparator`. When `escape` is supplied or `quoteValues=false`, separat
 with the escape character instead of quoted. An empty object row emits an empty line.
 
 JSON writer options include `indent`, `skipNullOn`, and `duplicateKeyAsArray`. Duplicate keys are
-grouped into arrays using the reference indentation. XML writer options include
+grouped into arrays using the reference indentation. XML element attributes can be attached in
+the value with `key @(...)`, and JSON output ignores those attributes. XML writer options include
 `attributePrefix`, `textKey`, `namespaceSeparator`, `writeDeclaration`, `indent`,
 `defaultNamespace`, `writeNilOnNull`, `escapeCR`, and `skipNullOn`. YAML options include `indent`
 and `writeDocumentStart`. The same options can be supplied in the `output` header.
@@ -629,7 +637,7 @@ output application/json
 
 ### dw::util::Values
 
-`attr`, `field`, `index`, `mask`, `update`
+`attr`, `field`, `index`, `mask` (recursive), `update`
 
 ### dw::util::Math
 

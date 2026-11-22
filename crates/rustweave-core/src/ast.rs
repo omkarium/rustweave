@@ -48,8 +48,8 @@ pub enum Expr {
     Var(String),
     /// An array literal.
     Array(Vec<Expr>),
-    /// An object literal with key/value expressions.
-    Object(Vec<(Expr, Expr)>),
+    /// An object literal with key, value, and optional XML attribute expressions.
+    Object(Vec<(Expr, Expr, Option<Expr>)>),
     /// A unary operation.
     Unary(UnOp, Box<Expr>),
     /// A binary operation.
@@ -68,6 +68,8 @@ pub enum Expr {
     MultiSelect(Box<Expr>, String),
     /// Descendant selection with `..name`.
     DescendantSelect(Box<Expr>, String),
+    /// Descendant multi-value selection with `..*name`.
+    DescendantMulti(Box<Expr>, String),
     /// Key-value selection with `.&name`.
     KeyValueSelect(Box<Expr>, String),
     /// XML attribute selection with `.@name`, `.@"name"`, or `.@`.
@@ -110,6 +112,19 @@ pub enum Expr {
     Annotated(Vec<(String, Vec<(String, Expr)>)>, Box<Expr>),
     /// A type declaration inside a `do` block.
     TypeDecl(String, Vec<String>, String),
+    /// An `update { case ... }` block.
+    UpdateCases(Box<Expr>, Vec<UpdateRule>),
+}
+
+/// One `case` rule in an `update` block.
+#[derive(Clone, Debug)]
+pub struct UpdateRule {
+    /// An optional name bound to the old value.
+    pub binding: Option<String>,
+    /// The single-value path of field names.
+    pub path: Vec<String>,
+    /// The replacement expression.
+    pub body: Expr,
 }
 
 /// A pattern in a `match` expression.
@@ -189,9 +204,14 @@ pub fn contains_placeholder(expr: &Expr) -> bool {
     match expr {
         Expr::Var(name) => name == "$" || name == "$$",
         Expr::Array(items) => items.iter().any(contains_placeholder),
-        Expr::Object(entries) => entries
-            .iter()
-            .any(|(key, value)| contains_placeholder(key) || contains_placeholder(value)),
+        Expr::Object(entries) => entries.iter().any(|(key, value, attributes)| {
+            contains_placeholder(key)
+                || contains_placeholder(value)
+                || attributes
+                    .as_ref()
+                    .map(contains_placeholder)
+                    .unwrap_or(false)
+        }),
         Expr::Unary(_, inner) => contains_placeholder(inner),
         Expr::Binary(_, left, right) => contains_placeholder(left) || contains_placeholder(right),
         Expr::Call(callee, args) => {
@@ -207,6 +227,7 @@ pub fn contains_placeholder(expr: &Expr) -> bool {
         | Expr::SafeSelect(target, _)
         | Expr::MultiSelect(target, _)
         | Expr::DescendantSelect(target, _)
+        | Expr::DescendantMulti(target, _)
         | Expr::KeyValueSelect(target, _)
         | Expr::AttrSelect(target, _)
         | Expr::SafeAttr(target, _)
@@ -257,6 +278,10 @@ pub fn contains_placeholder(expr: &Expr) -> bool {
                 || contains_placeholder(inner)
         }
         Expr::TypeDecl(..) => false,
+        Expr::UpdateCases(target, rules) => {
+            contains_placeholder(target)
+                || rules.iter().any(|rule| contains_placeholder(&rule.body))
+        }
         Expr::Interp(parts) => parts.iter().any(|part| match part {
             InterpSegment::Text(_) => false,
             InterpSegment::Expr(expr) => contains_placeholder(expr),

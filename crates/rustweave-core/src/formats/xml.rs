@@ -263,6 +263,24 @@ fn write_xml_element(
         return Ok(());
     }
 
+    let (value, attached_attributes) = match value {
+        Value::Meta(inner, entries)
+            if entries
+                .iter()
+                .any(|(key, _)| key == crate::value::XML_ATTRIBUTES_KEY) =>
+        {
+            let attributes = entries
+                .iter()
+                .rev()
+                .find(|(key, _)| key == crate::value::XML_ATTRIBUTES_KEY)
+                .and_then(|(_, value)| value.as_object())
+                .map(|entries| entries.to_vec())
+                .unwrap_or_default();
+            (inner.as_ref(), attributes)
+        }
+        _ => (value, Vec::new()),
+    };
+
     let mut attributes = Vec::new();
     let mut text = None;
     let mut text_is_cdata = false;
@@ -287,6 +305,9 @@ fn write_xml_element(
         if let Some(uri) = &options.default_namespace {
             attributes.push(("xmlns".to_string(), uri.clone()));
         }
+    }
+    for (attribute, item) in &attached_attributes {
+        attributes.push((attribute.clone(), xml_scalar(item)?));
     }
     match value {
         Value::Object(entries) => {

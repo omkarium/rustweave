@@ -95,9 +95,16 @@ pub fn eval(expr: &Expr, env: &Env) -> Result<RValue, DwError> {
         }
         Expr::Object(entries) => {
             let mut values: Vec<(String, Value)> = Vec::new();
-            for (key_expr, value_expr) in entries {
+            for (key_expr, value_expr, attributes) in entries {
                 let key = as_value(eval(key_expr, env)?)?.key_string();
                 let value = as_value(eval(value_expr, env)?)?;
+                let value = match attributes {
+                    Some(attributes) => {
+                        let attributes = as_value(eval(attributes, env)?)?;
+                        attach_xml_attributes(value, attributes)?
+                    }
+                    None => value,
+                };
                 values.push((key, value));
             }
             Ok(RValue::Val(Value::Object(values)))
@@ -152,6 +159,10 @@ pub fn eval(expr: &Expr, env: &Env) -> Result<RValue, DwError> {
         Expr::DescendantSelect(target, field) => {
             let target = as_value(eval(target, env)?)?;
             descendant_select(&target, field).map(RValue::Val)
+        }
+        Expr::DescendantMulti(target, field) => {
+            let target = as_value(eval(target, env)?)?;
+            Ok(RValue::Val(descendant_multi(&target, field)))
         }
         Expr::KeyValueSelect(target, field) => {
             let target = as_value(eval(target, env)?)?;
@@ -319,6 +330,92 @@ pub fn eval(expr: &Expr, env: &Env) -> Result<RValue, DwError> {
             let declared = crate::types::parse_declaration(name, params.clone(), text)?;
             Ok(RValue::Val(Value::Type(Box::new(declared))))
         }
+        Expr::UpdateCases(target, rules) => {
+            let mut current = as_value(eval(target, env)?)?;
+            for rule in rules {
+                let old = path_value(&current, &rule.path);
+                let mut local = env.extend("$".to_string(), RValue::Val(old.clone()));
+                if let Some(binding) = &rule.binding {
+                    local = local.extend(binding.clone(), RValue::Val(old));
+                }
+                let new = as_value(eval(&rule.body, &local)?)?;
+                current = set_path_value(current, &rule.path, new)?;
+            }
+            Ok(RValue::Val(current))
+        }
+    }
+}
+
+/// Attaches an XML attribute object to a value without changing its data.
+fn attach_xml_attributes(value: Value, attributes: Value) -> Result<Value, DwError> {
+    match attributes {
+        Value::Object(entries) => {
+            let mut metadata = value.metadata_entries();
+            metadata.retain(|(key, _)| key != crate::value::XML_ATTRIBUTES_KEY);
+            metadata.push((
+                crate::value::XML_ATTRIBUTES_KEY.to_string(),
+                Value::Object(entries),
+            ));
+            Ok(value.with_metadata(metadata))
+        }
+        other => Err(DwError::new(format!(
+            "XML attributes require an object, found {}",
+            other.type_name()
+        ))),
+    }
+}
+
+/// Reads a value at a single-value field path.
+fn path_value(value: &Value, path: &[String]) -> Value {
+    let mut current = value;
+    for segment in path {
+        match current.unwrap_formatted() {
+            Value::Object(_) => current = current.get(segment).unwrap_or(&Value::Null),
+            _ => return Value::Null,
+        }
+    }
+    current.clone()
+}
+
+/// Writes a value at a single-value field path.
+fn set_path_value(value: Value, path: &[String], new: Value) -> Result<Value, DwError> {
+    match path.split_first() {
+        None => Ok(new),
+        Some((segment, rest)) => match value {
+            Value::Object(mut entries) => {
+                if rest.is_empty() {
+                    if let Some(slot) = entries.iter_mut().find(|(key, _)| key == segment) {
+                        slot.1 = new;
+                    } else {
+                        entries.push((segment.clone(), new));
+                    }
+                } else {
+                    let existing = entries
+                        .iter()
+                        .rev()
+                        .find(|(key, _)| key == segment)
+                        .map(|(_, item)| item.clone())
+                        .unwrap_or(Value::Null);
+                    let updated = set_path_value(existing, rest, new)?;
+                    if let Some(slot) = entries.iter_mut().find(|(key, _)| key == segment) {
+                        slot.1 = updated;
+                    } else {
+                        entries.push((segment.clone(), updated));
+                    }
+                }
+                Ok(Value::Object(entries))
+            }
+            Value::Null => {
+                let mut entries = Vec::new();
+                let updated = set_path_value(Value::Null, rest, new)?;
+                entries.push((segment.clone(), updated));
+                Ok(Value::Object(entries))
+            }
+            other => Err(DwError::new(format!(
+                "cannot update a path in {}",
+                other.type_name()
+            ))),
+        },
     }
 }
 
@@ -554,6 +651,38 @@ fn collect_descendants(value: &Value, key: &str, out: &mut Vec<Value>) {
     }
 }
 
+/// Collects every value for a key at any depth, direct keys first.
+fn descendant_multi(target: &Value, key: &str) -> Value {
+    let mut out = Vec::new();
+    collect_multi_descendants(target, key, &mut out);
+    if out.is_empty() {
+        Value::Null
+    } else {
+        Value::Array(out)
+    }
+}
+
+fn collect_multi_descendants(value: &Value, key: &str, out: &mut Vec<Value>) {
+    match value.unwrap_formatted() {
+        Value::Object(entries) => {
+            for (name, item) in entries {
+                if name == key {
+                    out.push(item.clone());
+                }
+            }
+            for (_, item) in entries {
+                collect_multi_descendants(item, key, out);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_multi_descendants(item, key, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Selects matching keys together with their values.
 fn key_value_select(target: &Value, key: &str) -> Value {
     match target.unwrap_formatted() {
@@ -724,6 +853,21 @@ fn prepend(left: Value, right: Value) -> Result<RValue, DwError> {
             Value::DateTime(value) => Ok(RValue::Val(Value::DateTime(
                 crate::temporal::date_time_in_zone(&value, &zone)?,
             ))),
+            other => Err(DwError::new(format!(
+                "cannot prepend a time zone to {}",
+                other.type_name()
+            ))),
+        },
+        Value::String(name) => match left {
+            Value::DateTime(value) => {
+                let zone = crate::temporal::Zone::parse(&name)
+                    .filter(crate::temporal::zone_is_known)
+                    .ok_or_else(|| DwError::new(format!("unknown time zone '{name}'")))?;
+                let target = crate::temporal::Zone::offset(zone.seconds());
+                Ok(RValue::Val(Value::DateTime(
+                    crate::temporal::date_time_in_zone(&value, &target)?,
+                )))
+            }
             other => Err(DwError::new(format!(
                 "cannot prepend a time zone to {}",
                 other.type_name()
@@ -2004,12 +2148,46 @@ fn pattern_from(options: Option<&Value>) -> Option<String> {
 
 fn formatted_display(input: &Value, result: &Value, format: Option<&str>) -> Option<String> {
     let pattern = format.filter(|pattern| !pattern.is_empty())?;
+    let month_names = has_month_name_pattern(pattern);
     match input {
-        // Parsing a string keeps the original text exactly as supplied.
-        Value::String(text) => Some(text.clone()),
+        // Parsing a string keeps the original text unless a month name needs canonical case.
+        Value::String(text)
+            if !(month_names && matches!(result.unwrap_formatted(), Value::Date(_))) =>
+        {
+            Some(text.clone())
+        }
         // Reformatting an existing temporal value applies the requested pattern.
         _ => Some(temporal_string(result, Some(pattern))),
     }
+}
+
+/// Reports whether a date pattern contains a month-name field.
+fn has_month_name_pattern(pattern: &str) -> bool {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut index = 0usize;
+    while index < chars.len() {
+        let c = chars[index];
+        if c == '\'' {
+            index += 1;
+            while index < chars.len() && chars[index] != '\'' {
+                index += 1;
+            }
+            index += 1;
+            continue;
+        }
+        if c == 'M' || c == 'L' {
+            let start = index;
+            while index < chars.len() && chars[index] == c {
+                index += 1;
+            }
+            if index - start >= 3 {
+                return true;
+            }
+            continue;
+        }
+        index += 1;
+    }
+    false
 }
 
 fn parse_date_value(value: &Value, format: Option<&str>) -> Result<Value, DwError> {
