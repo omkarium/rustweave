@@ -75,6 +75,19 @@ fn update_case_rules_apply_in_order() {
 }
 
 #[test]
+fn update_case_leaves_absent_paths_unchanged() {
+    let header = "output application/json";
+    assert_eq!(
+        run(header, "{a: 1} update { case .b -> 9 }"),
+        "{\n  \"a\": 1\n}"
+    );
+    assert_eq!(
+        run(header, "{a: 1, b: 2} update { case .a -> 9\ncase .b -> 8 }"),
+        "{\n  \"a\": 9,\n  \"b\": 8\n}"
+    );
+}
+
+#[test]
 fn formatted_dates_use_title_case_month_names() {
     let header = "output application/json";
     assert_eq!(

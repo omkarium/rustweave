@@ -333,6 +333,9 @@ pub fn eval(expr: &Expr, env: &Env) -> Result<RValue, DwError> {
         Expr::UpdateCases(target, rules) => {
             let mut current = as_value(eval(target, env)?)?;
             for rule in rules {
+                if !path_exists(&current, &rule.path) {
+                    continue;
+                }
                 let old = path_value(&current, &rule.path);
                 let mut local = env.extend("$".to_string(), RValue::Val(old.clone()));
                 if let Some(binding) = &rule.binding {
@@ -363,6 +366,21 @@ fn attach_xml_attributes(value: Value, attributes: Value) -> Result<Value, DwErr
             other.type_name()
         ))),
     }
+}
+
+/// Reports whether a single-value field path is present.
+fn path_exists(value: &Value, path: &[String]) -> bool {
+    let mut current = value;
+    for segment in path {
+        match current.unwrap_formatted() {
+            Value::Object(_) => match current.get(segment) {
+                Some(next) => current = next,
+                None => return false,
+            },
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// Reads a value at a single-value field path.

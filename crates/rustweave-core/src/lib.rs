@@ -128,7 +128,8 @@
 //!   declarations. `do` blocks may declare `var`, `fun`, `type`, and `ns` names. Object element
 //!   keys may carry XML attributes with `key @(...)` or a wholesale object, ignored by JSON.
 //! - Descendant multi-value `..*key`, recursive `mask`, `update { case ... }` rules, and named-zone
-//!   `DateTime >>` shifts with canonical title-case month names for formatted dates.
+//!   `DateTime >>` shifts with canonical title-case month names for formatted dates. Named
+//!   time-zone IDs use fixed standard offsets and do not apply daylight-saving rules.
 //! - JSON, CSV, XML, YAML, URL-encoded forms, Java properties, NDJSON, text, and binary input and
 //!   output, plus output format IDs and writers.
 //! - Metadata assignment with `<~` and reusable `@Metadata` annotation definitions, including XML

@@ -187,7 +187,8 @@ If there is no header, the whole text is the body. Expressions include:
 - `update` expressions in the form `value update selector with newValue` and `update { case ... }`
   rules for single-value paths
 - recursive `mask` replacements at every object depth, including values inside arrays
-- `DateTime >>` with a time-zone literal or a named time-zone string
+- `DateTime >>` with a time-zone literal or a named time-zone string; named zones use fixed
+  standard offsets and do not apply daylight-saving rules
 - `match`/`case` with type, named-literal, guard, regex-capture, `[head ~ tail]`, `[]`,
   `{key: value ~ tail}`, and `{}` patterns, plus an optional `else` arm
 - `do` blocks with local `var`, `fun`, `type`, and `ns` declarations and any body expression,

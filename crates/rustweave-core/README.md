@@ -176,7 +176,8 @@ assert!(rustweave_core::run("notAFunction(1)", &[]).is_err());
 - `ns` prefix declarations in headers and `do` blocks, `prefix#name` keys, and XML namespace
   declarations, including element attributes written with `key @(...)` or a wholesale object.
 - Recursive `mask` updates, `update { case ... }` rules, named-zone `DateTime >>` shifts, and
-  canonical title-case month names for formatted dates.
+  canonical title-case month names for formatted dates. Named time-zone IDs use fixed standard
+  offsets and do not apply daylight-saving rules.
 - JSON, CSV, XML, YAML, text, and binary input and output, with reader and writer options.
 - Output format IDs `json`, `csv`, `xml`, `dw`, and `text`, plus `output ... with writer`.
 - Exact decimal numbers, arrays, objects, lambdas, `do`, `match`, `using`, object spread, value
