@@ -50,9 +50,9 @@ npm run preview
 ## Deploying to GitHub Pages
 
 The repository workflow in `.github/workflows/pages.yml` builds this folder and
-deploys `playground/dist/` when the playground or the core changes on `main`, or
-when a `v*` tag is pushed. In **Settings → Pages**, set **Source** to **GitHub
-Actions**.
+deploys `playground/dist/` on every push to `main` and on every `v*` tag. It
+also supports manual dispatch. In **Settings → Pages**, set **Source** to
+**GitHub Actions** if the workflow has not enabled Pages already.
 
 The workflow installs the Rust target and `wasm-pack` itself, so no generated
 files need to be committed. It also runs on manual dispatch.
