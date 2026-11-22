@@ -50,9 +50,9 @@ npm run preview
 ## Deploying to GitHub Pages
 
 The repository workflow in `.github/workflows/pages.yml` builds this folder and
-deploys `playground/dist/` on every push to `main` and on every `v*` tag. It
-also supports manual dispatch. In **Settings → Pages**, set **Source** to
-**GitHub Actions** if the workflow has not enabled Pages already.
+deploys `playground/dist/` on every push to `main` and on every tag. It also
+supports manual dispatch. In **Settings → Pages**, set **Source** to **GitHub
+Actions** once; after that the workflow deploys without needing a new tag.
 
 The workflow installs the Rust target and `wasm-pack` itself, so no generated
 files need to be committed. It also runs on manual dispatch.
@@ -109,10 +109,6 @@ opened. Without a share link, the last state is kept in `localStorage`.
 `now()`, `today()`, and the other date helpers use the browser clock. The
 `currentMilliseconds` helper and `dw::util::Timer` read host system time directly;
 the browser build reports an error if a script uses them.
-
-## Credits
-
-Created by Venkatesh Omkaram. Powered by Rustweave.
 
 ## Trademarks
 
