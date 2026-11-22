@@ -342,6 +342,11 @@ pub fn parse_script(text: &str) -> Result<Script, DwError> {
             if name.is_empty() {
                 return Err(DwError::new("invalid var declaration"));
             }
+            if is_reserved(&name) {
+                return Err(DwError::new(format!(
+                    "reserved word '{name}' cannot be a variable name"
+                )));
+            }
             items.push(HeaderItem::Var(name, parse_expression(value.trim())?));
             continue;
         }
@@ -1050,10 +1055,14 @@ impl Parser {
                 "using" => self.parse_using(),
                 "not" => {
                     self.advance();
-                    let inner = self.parse_expr(0)?;
-                    Ok(Expr::Unary(UnOp::Not, Box::new(inner)))
+                    if starts_primary(self.peek()) {
+                        let inner = self.parse_expr(0)?;
+                        Ok(Expr::Unary(UnOp::Not, Box::new(inner)))
+                    } else {
+                        Ok(Expr::Var("not".to_string()))
+                    }
                 }
-                "else" | "and" | "or" | "default" | "as" => Err(self.error("unexpected keyword")),
+                _ if is_reserved(&name) => Err(self.error("unexpected keyword")),
                 _ => {
                     self.advance();
                     Ok(Expr::Var(name))
@@ -1444,7 +1453,7 @@ impl Parser {
                 continue;
             }
             let name = match self.advance() {
-                Token::Ident(name) => name,
+                Token::Ident(name) if !is_reserved(&name) => name,
                 other => {
                     return Err(DwError::new(format!(
                         "expected variable name, found {other:?}"
@@ -1743,6 +1752,11 @@ impl Parser {
         loop {
             let (key, attributes) = match self.peek().clone() {
                 Token::Ident(name) => {
+                    if is_reserved(&name) {
+                        return Err(DwError::new(format!(
+                            "reserved word '{name}' cannot be an unquoted object key"
+                        )));
+                    }
                     self.advance();
                     let key = if self.peek() == &Token::Hash {
                         self.advance();
@@ -1957,21 +1971,48 @@ fn tokens_to_text(tokens: &[Token]) -> Result<String, DwError> {
     Ok(out)
 }
 
-/// Returns whether `name` is a reserved word that cannot start an expression.
+/// Returns whether `name` is a reserved word that cannot name a binding or key.
 fn is_reserved(name: &str) -> bool {
     matches!(
         name,
         "if" | "else"
-            | "and"
-            | "or"
-            | "not"
-            | "default"
+            | "unless"
+            | "using"
             | "as"
             | "is"
-            | "case"
             | "null"
             | "true"
             | "false"
-            | "using"
+            | "default"
+            | "case"
+            | "fun"
+            | "input"
+            | "output"
+            | "ns"
+            | "type"
+            | "import"
+            | "var"
+            | "and"
+            | "or"
+            | "throw"
+            | "do"
+            | "for"
+    )
+}
+
+/// Returns whether `token` can begin a primary expression.
+fn starts_primary(token: &Token) -> bool {
+    matches!(
+        token,
+        Token::Ident(_)
+            | Token::Number(_)
+            | Token::Str(_)
+            | Token::Literal(_)
+            | Token::Interp(_)
+            | Token::Regex(_)
+            | Token::LParen
+            | Token::LBracket
+            | Token::LBrace
+            | Token::At
     )
 }

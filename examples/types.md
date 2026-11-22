@@ -56,7 +56,7 @@ output application/json
     localTime: isLocalTimeType(LocalTime),
     namespace: isNamespaceType(Namespace),
     nothing: isNothingType(Nothing),
-    null: isNullType(Null),
+    "null": isNullType(Null),
     number: isNumberType(Number),
     object: isObjectType(Shape),
     period: isPeriodType(Period),
@@ -65,7 +65,7 @@ output application/json
     string: isStringType(String),
     time: isTimeType(Time),
     timeZone: isTimeZoneType(TimeZone),
-    type: isTypeType(Type),
+    "type": isTypeType(Type),
     union: isUnionType(Mixed),
     uri: isUriType(Uri)
   }

@@ -75,14 +75,14 @@ output application/json
   localTime: [isLocalTimeType(ALocalTime), isLocalTimeType(LocalTime), isLocalTimeType(String)],
   namespace: [isNamespaceType(ANamespace), isNamespaceType(Namespace), isNamespaceType(String)],
   nothing: [isNothingType(ANothing), isNothingType(Nothing), isNothingType(String)],
-  null: [isNullType(ANull), isNullType(Null), isNullType(String)],
+  "null": [isNullType(ANull), isNullType(Null), isNullType(String)],
   number: [isNumberType(Number), isNumberType(Integer), isNumberType(String)],
   period: [isPeriodType(APeriod), isPeriodType(Period), isPeriodType(String)],
   range: [isRangeType(ARange), isRangeType(Range), isRangeType(String)],
   regex: [isRegexType(ARegex), isRegexType(Regex), isRegexType(Boolean)],
   time: [isTimeType(ATime), isTimeType(Time), isTimeType(String)],
   timeZone: [isTimeZoneType(ATimeZone), isTimeZoneType(TimeZone), isTimeZoneType(String)],
-  type: [isTypeType(AType), isTypeType(Type), isTypeType(String)],
+  "type": [isTypeType(AType), isTypeType(Type), isTypeType(String)],
   uri: [isUriType(AUri), isUriType(Uri), isUriType(String)]
 }"#;
     let expected = r#"{

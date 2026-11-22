@@ -75,7 +75,7 @@ output application/json
   lines: fromHex("4E6F7274680A536F7574680A") readLinesWith "UTF-8",
   written: toHex(writeLinesWith(["North", "South"], "UTF-8")),
   binary: toHex(read("North\nSouth\n", "application/octet-stream")),
-  type: typeOf(read("North\nSouth\n", "application/octet-stream"))
+  "type": typeOf(read("North\nSouth\n", "application/octet-stream"))
 }"####,
         r####"{
   "lines": [
