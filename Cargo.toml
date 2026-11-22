@@ -4,10 +4,10 @@ resolver = "2"
 members = ["crates/rustweave-core", "crates/rustweave"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 rust-version = "1.74"
-publish = false
+publish = true
 authors = ["Venkatesh Omkaram"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/omkarium/rustweave"
@@ -36,7 +36,7 @@ sha1 = "0.10"
 sha2 = "0.10"
 subtle = "2"
 yaml-rust2 = "=0.11.1"
-rustweave-core = { path = "crates/rustweave-core", version = "0.3.0" }
+rustweave-core = { path = "crates/rustweave-core", version = "0.3.1" }
 
 # Integration-test binaries share helper modules, so helpers used by only some
 # targets are otherwise reported as dead code. Library and binary targets keep

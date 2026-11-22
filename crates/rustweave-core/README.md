@@ -128,7 +128,7 @@ multi-value, descendant, descendant multi-value, key-value, attribute, and filte
 postfix `!` assertions,
 ranges, string interpolation, array cons, dynamic keys, trailing commas, `do` blocks, and
 `match`/`case` with type, named-literal, guard, regex-capture, array, object, and `else` arms.
-Reserved words cannot be unquoted object keys or binding names, so a key such as `type` must be
+Reserved words cannot be unquoted object keys or variable names, so a key such as `type` must be
 written as `"type"`.
 
 ```rust

@@ -179,7 +179,7 @@ If there is no header, the whole text is the body. Expressions include:
   `and`, `or`, `not`, and prefix `!`
 - regex literals and array cons (`~`)
 - dynamic object keys, string interpolation, and trailing commas
-- reserved words cannot be unquoted object keys or binding names; quote keys such as `"type"`
+- reserved words cannot be unquoted object keys or variable names; quote keys such as `"type"`
 - ranges and range indexing
 - date, time, date-time, local date-time, local time, period, and binary values and literals
 - user-defined `type` aliases over built-in, object, array, union, intersection, nested, and
