@@ -102,7 +102,18 @@ escapes. Metadata annotations can mark XML text as CDATA:
 annotation CData(value: Boolean)
 output application/xml writeDeclaration=false
 ---
-{note: `price is \$5`, raw: @CData(value=true) "a < b"}
+{entry: {note: `price is \$5`, raw: @CData(value=true) "a < b"}}
 ```
 
-The XML writer emits the annotated text inside `<![CDATA[...]]>`.
+The XML writer emits the annotated text inside `<![CDATA[...]]>` while the other text is escaped
+normally. Run it with:
+
+```bash
+./target/debug/rustweave -f examples/scripts/completion-cdata.dwl
+```
+
+Expected output:
+
+```xml
+<entry><note>price is $5</note><raw><![CDATA[a < b]]></raw></entry>
+```

@@ -54,6 +54,24 @@ formats.
 [scenarios.md](scenarios.md) contains three larger business-style pipelines with input files from
 [`data/`](data/).
 
+## Recipe guides
+
+These guides pair focused recipe scripts with their expected output:
+
+| Family | Guide |
+| --- | --- |
+| Navigation and extraction | [recipe_navigation.md](recipe_navigation.md) |
+| Defaults and conditionals | [recipe_defaults.md](recipe_defaults.md) |
+| Reshaping | [recipe_reshaping.md](recipe_reshaping.md) |
+| Dates and periods | [recipe_dates.md](recipe_dates.md) |
+| Type-driven formatting | [recipe_types.md](recipe_types.md) |
+| XML shape | [recipe_xml.md](recipe_xml.md) |
+| Strings and regular expressions | [recipe_strings.md](recipe_strings.md) |
+| Directives and constants | [recipe_directives.md](recipe_directives.md) |
+| Formats and input/output | [recipe_formats.md](recipe_formats.md) |
+
+The runnable copies live in [`scripts/`](scripts/) with a `recipe_` prefix.
+
 ## Notes
 
 - The extension crypto helpers have their own guide: [extension-crypto.md](extension-crypto.md).
