@@ -52,7 +52,12 @@ pub enum TypeValue {
     Intersection(Vec<TypeValue>),
     Literal(Value),
     Ref(String),
-    Declared { name: String, inner: Box<TypeValue> },
+    Declared {
+        name: String,
+        params: Vec<String>,
+        inner: Box<TypeValue>,
+    },
+    Apply(String, Vec<TypeValue>),
     Meta(Box<TypeValue>, Vec<(String, Value)>),
 }
 
@@ -92,6 +97,7 @@ impl TypeValue {
         match self {
             TypeValue::Declared { inner, .. } => inner.structure(),
             TypeValue::Meta(inner, _) => inner.structure(),
+            TypeValue::Apply(_, _) => self,
             other => other,
         }
     }
@@ -158,6 +164,14 @@ impl TypeValue {
             TypeValue::Literal(value) => value.key_string(),
             TypeValue::Ref(name) => name.clone(),
             TypeValue::Declared { name, .. } => name.clone(),
+            TypeValue::Apply(name, args) => {
+                let args = args
+                    .iter()
+                    .map(TypeValue::display)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("{name}<{args}>")
+            }
             TypeValue::Meta(inner, _) => inner.display(),
         }
     }
@@ -445,6 +459,23 @@ impl TypeParser {
                     }
                     Ok(TypeValue::Array(Box::new(item)))
                 }
+                _ if self.peek() == &Token::Lt => {
+                    self.advance();
+                    let mut args = Vec::new();
+                    if !self.eat(&Token::Gt) {
+                        loop {
+                            args.push(self.type_expr()?);
+                            if self.eat(&Token::Comma) {
+                                continue;
+                            }
+                            if self.eat(&Token::Gt) {
+                                break;
+                            }
+                            return Err(DwError::new("invalid generic type application"));
+                        }
+                    }
+                    Ok(TypeValue::Apply(name, args))
+                }
                 _ => Ok(builtin(&name).unwrap_or(TypeValue::Ref(name))),
             },
             other => Err(DwError::new(format!(
@@ -590,7 +621,11 @@ impl TypeParser {
     }
 }
 
-pub fn parse_declaration(name: &str, text: &str) -> Result<TypeValue, DwError> {
+pub fn parse_declaration(
+    name: &str,
+    params: Vec<String>,
+    text: &str,
+) -> Result<TypeValue, DwError> {
     let tokens = lex_type(text)?;
     let mut parser = TypeParser { tokens, pos: 0 };
     let inner = parser.type_expr()?;
@@ -599,6 +634,18 @@ pub fn parse_declaration(name: &str, text: &str) -> Result<TypeValue, DwError> {
     }
     Ok(TypeValue::Declared {
         name: name.to_string(),
+        params,
         inner: Box::new(inner),
     })
+}
+
+/// Parses a standalone type reference such as `Box<Number>`.
+pub fn parse_type_text(text: &str) -> Result<TypeValue, DwError> {
+    let tokens = lex_type(text)?;
+    let mut parser = TypeParser { tokens, pos: 0 };
+    let value = parser.type_expr()?;
+    if parser.peek() != &Token::Eof {
+        return Err(DwError::new("unexpected token in type reference"));
+    }
+    Ok(value)
 }

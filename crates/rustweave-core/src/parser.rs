@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Recursive-descent parser for scripts and expressions.
 
-use crate::ast::{BinOp, Expr, InterpSegment, MatchPattern, Param, UnOp};
+use crate::ast::{BinOp, Expr, InterpSegment, MatchPattern, Param, TypeParamDef, UnOp};
 use crate::error::DwError;
 use crate::lexer::{lex, InterpPart, Token};
 use crate::number::Number;
@@ -12,6 +12,7 @@ use crate::value::Value;
 pub struct FunDef {
     pub name: String,
     pub params: Vec<Param>,
+    pub type_params: Vec<TypeParamDef>,
     pub body: Expr,
 }
 
@@ -22,8 +23,10 @@ pub enum HeaderItem {
     Var(String, Expr),
     /// A global `fun` definition.
     Fun(FunDef),
-    /// A named type declaration with its source expression.
-    Type(String, String),
+    /// A named type declaration with its type parameters and source expression.
+    Type(String, Vec<String>, String),
+    /// An annotation definition with its metadata key.
+    Annotation(String, String),
 }
 
 /// A parsed script: header declarations followed by a body expression.
@@ -31,6 +34,7 @@ pub enum HeaderItem {
 pub struct Script {
     pub items: Vec<HeaderItem>,
     pub imports: Vec<String>,
+    pub import_aliases: Vec<(String, String)>,
     pub output: Option<String>,
     pub output_writer: Option<String>,
     pub output_options: Option<Value>,
@@ -144,8 +148,47 @@ fn extract_do_namespaces(text: &str) -> Result<(String, Vec<(String, String)>), 
     Ok((out, namespaces))
 }
 
+/// Removes line and block comments while keeping line boundaries.
+fn strip_comments(lines: &[&str]) -> Vec<String> {
+    let mut in_block = false;
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        let chars: Vec<char> = line.chars().collect();
+        let mut cleaned = String::new();
+        let mut index = 0usize;
+        while index < chars.len() {
+            if in_block {
+                if chars[index] == '*' && chars.get(index + 1) == Some(&'/') {
+                    in_block = false;
+                    index += 2;
+                } else {
+                    index += 1;
+                }
+                continue;
+            }
+            if chars[index] == '/' && chars.get(index + 1) == Some(&'/') {
+                if index > 0 && chars[index - 1] == ':' {
+                    cleaned.push_str("//");
+                    index += 2;
+                    continue;
+                }
+                break;
+            }
+            if chars[index] == '/' && chars.get(index + 1) == Some(&'*') {
+                in_block = true;
+                index += 2;
+                continue;
+            }
+            cleaned.push(chars[index]);
+            index += 1;
+        }
+        out.push(cleaned);
+    }
+    out
+}
+
 /// Finds the header separator, ignoring `---` used inside a body or `do` block.
-fn find_header_separator(lines: &[&str]) -> Option<usize> {
+fn find_header_separator(lines: &[String]) -> Option<usize> {
     for (index, line) in lines.iter().enumerate() {
         if line.trim() != "---" {
             continue;
@@ -160,6 +203,7 @@ fn find_header_separator(lines: &[&str]) -> Option<usize> {
                 || line.starts_with("fun ")
                 || line.starts_with("type ")
                 || line.starts_with("ns ")
+                || line.starts_with("annotation ")
                 || line.starts_with('@')
         });
         if is_header {
@@ -169,20 +213,61 @@ fn find_header_separator(lines: &[&str]) -> Option<usize> {
     None
 }
 
+/// Splits a possibly generic declaration name into its base and parameters.
+fn split_generic_name(text: &str) -> Result<(String, Vec<String>), DwError> {
+    let text = text.trim();
+    match text.split_once('<') {
+        Some((base, rest)) => {
+            let inner = rest
+                .strip_suffix('>')
+                .ok_or_else(|| DwError::new("unterminated type parameters"))?;
+            let params = inner
+                .split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(str::to_string)
+                .collect();
+            Ok((base.trim().to_string(), params))
+        }
+        None => Ok((text.to_string(), Vec::new())),
+    }
+}
+
+/// Extracts the metadata key from a `@Metadata(key="...")` line.
+fn metadata_key(text: &str) -> Result<String, DwError> {
+    let rest = text
+        .strip_prefix("@Metadata(")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .ok_or_else(|| DwError::new("invalid metadata annotation"))?;
+    let (name, value) = rest
+        .split_once('=')
+        .ok_or_else(|| DwError::new("metadata annotation requires a key"))?;
+    if name.trim() != "key" {
+        return Err(DwError::new(
+            "metadata annotation requires a 'key' argument",
+        ));
+    }
+    Ok(value.trim().trim_matches(['"', '\'']).to_string())
+}
+
 /// Parses a complete script with an optional header.
 pub fn parse_script(text: &str) -> Result<Script, DwError> {
     let lines: Vec<&str> = text.lines().collect();
-    let (header_lines, body_text) = match find_header_separator(&lines) {
-        Some(index) => (&lines[..index], lines[index + 1..].join("\n")),
-        None => (&lines[..0], text.to_string()),
+    let cleaned = strip_comments(&lines);
+    let separator = find_header_separator(&cleaned);
+    let (header_lines, body_text) = match separator {
+        Some(index) => (&cleaned[..index], lines[index + 1..].join("\n")),
+        None => (&cleaned[..0], text.to_string()),
     };
 
     let mut items = Vec::new();
     let mut imports = Vec::new();
+    let mut import_aliases = Vec::new();
     let mut output = None;
     let mut output_writer = None;
     let mut output_options = None;
     let mut namespaces = Vec::new();
+    let mut pending_metadata: Option<String> = None;
     for line in header_lines {
         let line = line.trim();
         if let Some(rest) = line.strip_prefix("output ") {
@@ -193,16 +278,62 @@ pub fn parse_script(text: &str) -> Result<Script, DwError> {
             continue;
         }
         if line.starts_with("import ") {
-            if let Some((_, module)) = line.split_once(" from ") {
+            let rest = line.trim_start_matches("import ").trim();
+            if let Some((names, module)) = rest.split_once(" from ") {
                 imports.push(module.trim().to_string());
+                for item in names.split(',') {
+                    let item = item.trim();
+                    if item.is_empty() || item == "*" {
+                        continue;
+                    }
+                    if let Some((original, alias)) = item.split_once(" as ") {
+                        import_aliases
+                            .push((alias.trim().to_string(), original.trim().to_string()));
+                    }
+                }
             }
             continue;
         }
-        if line.is_empty()
-            || line.starts_with("%dw")
-            || line.starts_with("output ")
-            || line.starts_with('@')
-        {
+        if line.is_empty() || line.starts_with("%dw") {
+            continue;
+        }
+        if line.starts_with('@') {
+            pending_metadata = Some(metadata_key(line)?);
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("annotation ") {
+            let open = rest
+                .find('(')
+                .ok_or_else(|| DwError::new("invalid annotation declaration"))?;
+            let close = rest
+                .rfind(')')
+                .ok_or_else(|| DwError::new("invalid annotation declaration"))?;
+            let name = rest[..open].trim().to_string();
+            if name.is_empty() {
+                return Err(DwError::new("invalid annotation declaration"));
+            }
+            let params: Vec<&str> = rest[open + 1..close]
+                .split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .collect();
+            if params.len() != 1 {
+                return Err(DwError::new(
+                    "a metadata annotation requires exactly one parameter",
+                ));
+            }
+            let (param_name, _) = params[0]
+                .split_once(':')
+                .ok_or_else(|| DwError::new("annotation parameter requires a type"))?;
+            if param_name.trim() != "value" {
+                return Err(DwError::new(
+                    "a metadata annotation parameter must be named 'value'",
+                ));
+            }
+            let key = pending_metadata
+                .take()
+                .ok_or_else(|| DwError::new("annotation is missing @Metadata"))?;
+            items.push(HeaderItem::Annotation(name, key));
             continue;
         }
         if let Some(rest) = line.strip_prefix("var ") {
@@ -219,14 +350,14 @@ pub fn parse_script(text: &str) -> Result<Script, DwError> {
             continue;
         }
         if let Some(rest) = line.strip_prefix("type ") {
-            let (name, value) = rest
+            let (declared, value) = rest
                 .split_once('=')
                 .ok_or_else(|| DwError::new("invalid type declaration"))?;
-            let name = name.trim().to_string();
+            let (name, params) = split_generic_name(declared)?;
             if name.is_empty() {
                 return Err(DwError::new("invalid type declaration"));
             }
-            items.push(HeaderItem::Type(name, value.trim().to_string()));
+            items.push(HeaderItem::Type(name, params, value.trim().to_string()));
             continue;
         }
         if let Some(rest) = line.strip_prefix("ns ") {
@@ -254,6 +385,7 @@ pub fn parse_script(text: &str) -> Result<Script, DwError> {
     Ok(Script {
         items,
         imports,
+        import_aliases,
         output,
         output_writer,
         output_options,
@@ -414,12 +546,16 @@ fn split_assignment(text: &str) -> Result<(&str, &str), DwError> {
     Err(DwError::new("expected '=' in declaration"))
 }
 
-/// Parses a `fun name(params) = body` header line.
+/// Parses a `fun name<T>(params) = body` header line.
 fn parse_fun(text: &str) -> Result<FunDef, DwError> {
     let open = text
         .find('(')
         .ok_or_else(|| DwError::new("invalid function declaration"))?;
-    let name = text[..open].trim().to_string();
+    let name_text = text[..open].trim();
+    if name_text.is_empty() {
+        return Err(DwError::new("invalid function declaration"));
+    }
+    let (name, type_params) = parse_type_params(name_text)?;
     if name.is_empty() {
         return Err(DwError::new("invalid function declaration"));
     }
@@ -435,12 +571,76 @@ fn parse_fun(text: &str) -> Result<FunDef, DwError> {
     {
         params.push(parse_param(part)?);
     }
+    validate_defaults(&params)?;
     let rest = text[close + 1..].trim();
+    let rest = match rest.strip_prefix(':') {
+        Some(after) => {
+            let end = after
+                .find('=')
+                .ok_or_else(|| DwError::new("invalid function declaration"))?;
+            &after[end..]
+        }
+        None => rest,
+    };
     let equals = rest
         .find('=')
         .ok_or_else(|| DwError::new("invalid function declaration"))?;
     let body = parse_expression(rest[equals + 1..].trim())?;
-    Ok(FunDef { name, params, body })
+    Ok(FunDef {
+        name,
+        params,
+        type_params,
+        body,
+    })
+}
+
+/// Parses `<T, U>` type parameters appended to a declaration name.
+fn parse_type_params(text: &str) -> Result<(String, Vec<TypeParamDef>), DwError> {
+    match text.split_once('<') {
+        Some((name, rest)) => {
+            let inner = rest
+                .strip_suffix('>')
+                .ok_or_else(|| DwError::new("unterminated type parameters"))?;
+            let mut params = Vec::new();
+            for part in inner
+                .split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+            {
+                let (param_name, bound) = match part.split_once("<:") {
+                    Some((param_name, bound)) => {
+                        (param_name.trim(), Some(bound.trim().to_string()))
+                    }
+                    None => (part, None),
+                };
+                params.push(TypeParamDef {
+                    name: param_name.to_string(),
+                    bound,
+                });
+            }
+            Ok((name.trim().to_string(), params))
+        }
+        None => Ok((text.trim().to_string(), Vec::new())),
+    }
+}
+
+/// Rejects default values that are neither a leading nor a trailing group.
+fn validate_defaults(params: &[Param]) -> Result<(), DwError> {
+    let mut saw_default = false;
+    let mut saw_required_after_default = false;
+    for param in params {
+        if param.default.is_some() {
+            if saw_required_after_default {
+                return Err(DwError::new(
+                    "default parameters must form a leading or trailing group",
+                ));
+            }
+            saw_default = true;
+        } else if saw_default {
+            saw_required_after_default = true;
+        }
+    }
+    Ok(())
 }
 
 /// Parses one parameter with an optional type and default value.
@@ -658,6 +858,15 @@ impl Parser {
                         left = Expr::Assert(Box::new(left));
                         continue;
                     }
+                    if op == "<~" {
+                        if 65 < min_bp {
+                            break;
+                        }
+                        self.advance();
+                        let right = self.parse_expr(66)?;
+                        left = Expr::MetaAssign(Box::new(left), Box::new(right));
+                        continue;
+                    }
                     let (lbp, rbp, binary) = match op.as_str() {
                         "+" => (70, 71, BinOp::Add),
                         "-" => (70, 71, BinOp::Subtract),
@@ -711,14 +920,7 @@ impl Parser {
                             break;
                         }
                         self.advance();
-                        let type_name = match self.advance() {
-                            Token::Ident(name) => name,
-                            other => {
-                                return Err(DwError::new(format!(
-                                    "expected type name, found {other:?}"
-                                )))
-                            }
-                        };
+                        let type_name = self.parse_type_reference()?;
                         let options = if self.peek() == &Token::LBrace {
                             Some(Box::new(self.parse_object()?))
                         } else {
@@ -730,14 +932,7 @@ impl Parser {
                             break;
                         }
                         self.advance();
-                        let type_name = match self.advance() {
-                            Token::Ident(name) => name,
-                            other => {
-                                return Err(DwError::new(format!(
-                                    "expected type name, found {other:?}"
-                                )))
-                            }
-                        };
+                        let type_name = self.parse_type_reference()?;
                         left = Expr::Is(Box::new(left), type_name);
                     } else if name == "match"
                         && matches!(self.tokens.get(self.pos + 1), Some(Token::LBrace))
@@ -860,6 +1055,52 @@ impl Parser {
                 self.advance();
                 let inner = self.parse_expr(90)?;
                 Ok(Expr::Unary(UnOp::Not, Box::new(inner)))
+            }
+            Token::At => {
+                let mut annotations = Vec::new();
+                while self.peek() == &Token::At {
+                    self.advance();
+                    let name = match self.advance() {
+                        Token::Ident(name) => name,
+                        other => {
+                            return Err(DwError::new(format!(
+                                "expected annotation name, found {other:?}"
+                            )))
+                        }
+                    };
+                    self.expect(Token::LParen)?;
+                    let mut args = Vec::new();
+                    if self.peek() != &Token::RParen {
+                        loop {
+                            let arg_name = match self.advance() {
+                                Token::Ident(arg_name) => arg_name,
+                                other => {
+                                    return Err(DwError::new(format!(
+                                        "expected annotation argument, found {other:?}"
+                                    )))
+                                }
+                            };
+                            if !matches!(self.peek(), Token::Op(op) if op == "=") {
+                                return Err(self.error("expected '=' in annotation argument"));
+                            }
+                            self.advance();
+                            let value = self.parse_expr(0)?;
+                            args.push((arg_name, value));
+                            if self.peek() == &Token::Comma {
+                                self.advance();
+                                if self.peek() == &Token::RParen {
+                                    break;
+                                }
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    self.expect(Token::RParen)?;
+                    annotations.push((name, args));
+                }
+                let inner = self.parse_expr(0)?;
+                Ok(Expr::Annotated(annotations, Box::new(inner)))
             }
             Token::LParen => self.parse_paren(),
             Token::LBracket => self.parse_array(),
@@ -1077,7 +1318,62 @@ impl Parser {
         }
     }
 
-    /// Parses `do { var ... --- body }`, requiring at least one declaration.
+    /// Parses a type reference, including generic arguments such as `Box<Number>`.
+    fn parse_type_reference(&mut self) -> Result<String, DwError> {
+        let mut text = match self.advance() {
+            Token::Ident(name) => name,
+            other => return Err(DwError::new(format!("expected type name, found {other:?}"))),
+        };
+        if !matches!(self.peek(), Token::Op(op) if op == "<") {
+            return Ok(text);
+        }
+        self.advance();
+        text.push('<');
+        let mut depth = 0usize;
+        loop {
+            match self.advance() {
+                Token::Op(op) if op == "<" => {
+                    depth += 1;
+                    text.push('<');
+                }
+                Token::Op(op) if op == ">" => {
+                    if depth == 0 {
+                        text.push('>');
+                        break;
+                    }
+                    depth -= 1;
+                    text.push('>');
+                }
+                Token::Op(op) => text.push_str(&op),
+                Token::Ident(name) => text.push_str(&name),
+                Token::Str(value) => {
+                    text.push('"');
+                    text.push_str(&value.replace('"', "\\\""));
+                    text.push('"');
+                }
+                Token::Comma => text.push(','),
+                Token::Colon => text.push(':'),
+                Token::Question => text.push('?'),
+                Token::LBrace => text.push('{'),
+                Token::RBrace => text.push('}'),
+                Token::LBracket => text.push('['),
+                Token::RBracket => text.push(']'),
+                Token::LParen => text.push('('),
+                Token::RParen => text.push(')'),
+                Token::At => text.push('@'),
+                Token::Hash => text.push('#'),
+                Token::Eof => return Err(DwError::new("unterminated type parameters")),
+                other => {
+                    return Err(DwError::new(format!(
+                        "invalid type parameter near {other:?}"
+                    )))
+                }
+            }
+        }
+        Ok(text)
+    }
+
+    /// Parses `do { declarations --- body }`.
     fn parse_do(&mut self) -> Result<Expr, DwError> {
         self.advance();
         self.expect(Token::LBrace)?;
@@ -1090,10 +1386,45 @@ impl Parser {
             if self.peek() == &Token::RBrace {
                 return Err(self.error("expected '---' in do block"));
             }
-            if self.ident() != Some("var") {
-                return Err(self.error("expected 'var' or '---' in do block"));
-            }
+            let kind = match self.ident() {
+                Some(name @ ("var" | "type")) => name.to_string(),
+                _ => return Err(self.error("expected a declaration or '---' in do block")),
+            };
             self.advance();
+            if kind == "type" {
+                let name = match self.advance() {
+                    Token::Ident(name) => name,
+                    other => {
+                        return Err(DwError::new(format!("expected type name, found {other:?}")))
+                    }
+                };
+                let mut params = Vec::new();
+                if matches!(self.peek(), Token::Op(op) if op == "<") {
+                    self.advance();
+                    loop {
+                        match self.advance() {
+                            Token::Ident(param) => params.push(param),
+                            Token::Comma => {}
+                            Token::Op(op) if op == ">" => break,
+                            other => {
+                                return Err(DwError::new(format!(
+                                    "invalid type parameter near {other:?}"
+                                )))
+                            }
+                        }
+                    }
+                }
+                if !matches!(self.peek(), Token::Op(op) if op == "=") {
+                    return Err(self.error("expected '=' in type declaration"));
+                }
+                self.advance();
+                let start = self.pos;
+                let index = self.declaration_end(start)?;
+                let text = tokens_to_text(&self.tokens[start..index])?;
+                self.pos = index;
+                declarations.push((name.clone(), Expr::TypeDecl(name, params, text)));
+                continue;
+            }
             let name = match self.advance() {
                 Token::Ident(name) => name,
                 other => {
@@ -1116,24 +1447,7 @@ impl Parser {
             }
             self.advance();
             let start = self.pos;
-            let mut index = self.pos;
-            let mut depth = 0i32;
-            loop {
-                match self.tokens.get(index) {
-                    Some(Token::DoSeparator) | Some(Token::RBrace) if depth == 0 => break,
-                    Some(Token::Ident(word)) if word == "var" && depth == 0 => break,
-                    Some(Token::LParen) | Some(Token::LBracket) | Some(Token::LBrace) => {
-                        depth += 1;
-                    }
-                    Some(Token::RParen) | Some(Token::RBracket) => depth -= 1,
-                    Some(Token::RBrace) => depth -= 1,
-                    Some(Token::Eof) | None => {
-                        return Err(self.error("unterminated do block"));
-                    }
-                    _ => {}
-                }
-                index += 1;
-            }
+            let index = self.declaration_end(start)?;
             let value = parse_tokens(&self.tokens[start..index])?;
             self.pos = index;
             declarations.push((name, value));
@@ -1158,6 +1472,33 @@ impl Parser {
         self.pos = index;
         self.expect(Token::RBrace)?;
         Ok(Expr::Do(declarations, Box::new(body)))
+    }
+
+    /// Finds the end of one declaration inside a `do` block.
+    fn declaration_end(&self, start: usize) -> Result<usize, DwError> {
+        let mut index = start;
+        let mut depth = 0i32;
+        loop {
+            match self.tokens.get(index) {
+                Some(Token::DoSeparator) | Some(Token::RBrace) if depth == 0 => break,
+                Some(Token::Ident(word))
+                    if depth == 0 && matches!(word.as_str(), "var" | "type" | "ns") =>
+                {
+                    break
+                }
+                Some(Token::LParen) | Some(Token::LBracket) | Some(Token::LBrace) => {
+                    depth += 1;
+                }
+                Some(Token::RParen) | Some(Token::RBracket) => depth -= 1,
+                Some(Token::RBrace) => depth -= 1,
+                Some(Token::Eof) | None => {
+                    return Err(DwError::new("unterminated do block declaration"))
+                }
+                _ => {}
+            }
+            index += 1;
+        }
+        Ok(index)
     }
 
     /// Parses `using (name = expression, ...) body`.
@@ -1466,6 +1807,42 @@ fn is_assertable(expr: &Expr) -> bool {
         expr,
         Expr::Select(..) | Expr::Index(..) | Expr::AttrSelect(..)
     )
+}
+
+/// Reconstructs source-like text for a token slice used in type declarations.
+fn tokens_to_text(tokens: &[Token]) -> Result<String, DwError> {
+    let mut out = String::new();
+    for token in tokens {
+        match token {
+            Token::Ident(name) => out.push_str(name),
+            Token::Number(text) => out.push_str(text),
+            Token::Str(text) => {
+                out.push('"');
+                out.push_str(&text.replace('\\', "\\\\").replace('"', "\\\""));
+                out.push('"');
+            }
+            Token::Op(op) => out.push_str(op),
+            Token::Comma => out.push(','),
+            Token::Colon => out.push(':'),
+            Token::Question => out.push('?'),
+            Token::Dot => out.push('.'),
+            Token::LBrace => out.push('{'),
+            Token::RBrace => out.push('}'),
+            Token::LBracket => out.push('['),
+            Token::RBracket => out.push(']'),
+            Token::LParen => out.push('('),
+            Token::RParen => out.push(')'),
+            Token::At => out.push('@'),
+            Token::Hash => out.push('#'),
+            Token::Arrow => out.push_str("->"),
+            other => {
+                return Err(DwError::new(format!(
+                    "unsupported token in type declaration: {other:?}"
+                )))
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Returns whether `name` is a reserved word that cannot start an expression.

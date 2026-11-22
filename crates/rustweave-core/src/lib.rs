@@ -120,12 +120,18 @@
 //!
 //! # What is supported
 //!
-//! - DataWeave expressions with `%dw 2.0` headers, imports, `var`, `fun`, overloads and defaults.
+//! - DataWeave expressions with `%dw 2.0` headers, imports with aliases, `var`, `fun`, overloads,
+//!   and leading or trailing parameter defaults.
 //! - User-defined `type` aliases over built-in, object, array, union, intersection, nested, and
-//!   forward-referenced types, with `as` coercion and structural `is` checks.
+//!   forward-referenced types, with generic parameters, `as` coercion, and structural `is` checks.
 //! - `ns` prefix declarations in headers and `do` blocks, `prefix#name` keys, and XML namespace
-//!   declarations.
-//! - JSON, CSV, XML, YAML, text, and binary input and output, plus output format IDs and writers.
+//!   declarations. `do` blocks may declare `var`, `fun`, `type`, and `ns` names.
+//! - JSON, CSV, XML, YAML, URL-encoded forms, Java properties, NDJSON, text, and binary input and
+//!   output, plus output format IDs and writers.
+//! - Metadata assignment with `<~` and reusable `@Metadata` annotation definitions, including XML
+//!   CDATA output.
+//! - Backtick strings with interpolation, nested generics with `<:` bounds, and
+//!   `evaluateCompatibilityFlag`.
 //! - Exact decimal numbers, arrays, objects, lambdas, `do`, `match`, `using`, object spread, value
 //!   metadata, declared types, namespaces, regex literals and ranges.
 //! - The `dw::Core`, `dw::core::Arrays`, `dw::core::Strings`, `dw::core::Objects`,
@@ -140,7 +146,8 @@
 //!
 //! # What is not supported yet
 //!
-//! - Multipart and data formats other than JSON, CSV, XML, YAML, text, and binary.
+//! - Multipart and the large binary formats; supported data formats are JSON, CSV, XML, YAML,
+//!   URL-encoded forms, Java properties, NDJSON, text, and binary.
 //! - The rest of `dw::Runtime` (`eval`, `run`, `wait`, `prop`, and related helpers), plus typed
 //!   `using` declarations.
 //! - Lazy or streaming evaluation. This engine evaluates eagerly.
@@ -254,6 +261,11 @@ impl Interp {
                 env = env.extend(*local, RValue::Builtin(builtin));
             }
         }
+        for (alias, original) in &parsed.import_aliases {
+            let builtin = stdlib::builtin_name(original)
+                .ok_or_else(|| DwError::new(format!("unknown import '{original}'")))?;
+            env = env.extend(alias.clone(), RValue::Builtin(builtin));
+        }
         for (name, text) in inputs {
             let value = json::parse(text)
                 .map_err(|error| DwError::new(format!("input '{name}': {error}")))?;
@@ -266,16 +278,20 @@ impl Interp {
                     let value = eval::eval(expr, &env)?;
                     env = env.extend(name.clone(), value);
                 }
-                HeaderItem::Type(name, text) => {
+                HeaderItem::Type(name, params, text) => {
                     if !type_names.insert(name.clone()) {
                         return Err(DwError::new(format!("duplicate type '{name}'")));
                     }
-                    let value = types::parse_declaration(name, text)?;
+                    let value = types::parse_declaration(name, params.clone(), text)?;
                     env = env.extend(name.clone(), RValue::Val(Value::Type(Box::new(value))));
+                }
+                HeaderItem::Annotation(name, key) => {
+                    env = env.extend(name.clone(), RValue::Annotation(key.clone()));
                 }
                 HeaderItem::Fun(def) => {
                     let closure = Rc::new(Closure {
                         params: def.params.clone(),
+                        type_params: def.type_params.clone(),
                         body: def.body.clone(),
                         env: env.clone(),
                     });

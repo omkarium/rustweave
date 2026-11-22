@@ -103,6 +103,22 @@ pub fn lex(input: &str) -> Result<Vec<Token>, DwError> {
                     tokens.push(Token::Str(text));
                 }
             }
+            '`' => {
+                let (parts, next) = lex_backtick(&chars, pos)?;
+                pos = next;
+                if parts.iter().any(|part| matches!(part, InterpPart::Expr(_))) {
+                    tokens.push(Token::Interp(parts));
+                } else {
+                    let text = parts
+                        .into_iter()
+                        .map(|part| match part {
+                            InterpPart::Text(text) => text,
+                            InterpPart::Expr(_) => String::new(),
+                        })
+                        .collect();
+                    tokens.push(Token::Str(text));
+                }
+            }
             '(' => {
                 tokens.push(Token::LParen);
                 pos += 1;
@@ -260,6 +276,9 @@ pub fn lex(input: &str) -> Result<Vec<Token>, DwError> {
                 } else if chars.get(pos + 1) == Some(&'<') {
                     tokens.push(Token::Op("<<".to_string()));
                     pos += 2;
+                } else if chars.get(pos + 1) == Some(&'~') {
+                    tokens.push(Token::Op("<~".to_string()));
+                    pos += 2;
                 } else {
                     tokens.push(Token::Op("<".to_string()));
                     pos += 1;
@@ -392,6 +411,49 @@ fn lex_string(
         }
         if c == '\\' {
             decode_escape(chars, &mut pos, &mut text)?;
+            continue;
+        }
+        if c == '$' && chars.get(pos) == Some(&'(') {
+            pos += 1;
+            if !text.is_empty() {
+                parts.push(InterpPart::Text(std::mem::take(&mut text)));
+            }
+            let (expr, next) = scan_interpolation(chars, pos)?;
+            pos = next;
+            parts.push(InterpPart::Expr(expr));
+            continue;
+        }
+        text.push(c);
+    }
+    Err(DwError::new("unterminated string"))
+}
+
+/// Scans a backtick string into literal and interpolation parts.
+///
+/// Only ``\` `` and `\$` are escapes; every other backslash is kept.
+fn lex_backtick(chars: &[char], start: usize) -> Result<(Vec<InterpPart>, usize), DwError> {
+    let mut pos = start + 1;
+    let mut text = String::new();
+    let mut parts = Vec::new();
+    while pos < chars.len() {
+        let c = chars[pos];
+        pos += 1;
+        if c == '`' {
+            parts.push(InterpPart::Text(text));
+            return Ok((parts, pos));
+        }
+        if c == '\\' {
+            match chars.get(pos) {
+                Some('`') => {
+                    text.push('`');
+                    pos += 1;
+                }
+                Some('$') => {
+                    text.push('$');
+                    pos += 1;
+                }
+                _ => text.push('\\'),
+            }
             continue;
         }
         if c == '$' && chars.get(pos) == Some(&'(') {

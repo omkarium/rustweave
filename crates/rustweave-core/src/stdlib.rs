@@ -19,6 +19,7 @@ use crate::runtime::RValue;
 use crate::value::Value;
 
 const NAMES: &[&str] = &[
+    "evaluateCompatibilityFlag",
     "fail",
     "failIf",
     "try",
@@ -1008,6 +1009,7 @@ pub fn call(name: &str, args: &[RValue]) -> Result<Value, DwError> {
         "fromBinary" => radix_number(args, 2, false),
         "fromRadixNumber" => radix_number(args, 0, true),
         "toRadixNumber" => radix_string(args, 0, true),
+        "evaluateCompatibilityFlag" => evaluate_compatibility_flag(args),
         other => Err(DwError::new(format!("unknown function '{other}'"))),
     }
 }
@@ -3965,8 +3967,201 @@ fn read_content(
         "application/yaml" | "application/x-yaml" | "text/yaml" => {
             crate::formats::read_yaml(&text()?, properties)
         }
+        "application/x-www-form-urlencoded" => read_urlencoded(&text()?),
+        content_type if is_properties_content_type(content_type) => read_properties(&text()?),
+        "application/x-ndjson" | "application/x-ldjson" | "application/ndjson" => {
+            read_ndjson(&text()?, properties)
+        }
         other => Err(DwError::new(format!("unsupported content type '{other}'"))),
     }
+}
+
+/// Reports whether a MIME type selects the Java properties format.
+fn is_properties_content_type(content_type: &str) -> bool {
+    content_type
+        .rsplit('/')
+        .next()
+        .map(|suffix| suffix == "x-java-properties" || suffix == "properties")
+        .unwrap_or(false)
+}
+
+/// Decodes one percent-encoded form value.
+fn urlencoded_decode(text: &str) -> Result<String, DwError> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                let high = (bytes[index + 1] as char)
+                    .to_digit(16)
+                    .ok_or_else(|| DwError::new("invalid percent encoding"))?;
+                let low = (bytes[index + 2] as char)
+                    .to_digit(16)
+                    .ok_or_else(|| DwError::new("invalid percent encoding"))?;
+                out.push((high * 16 + low) as u8);
+                index += 3;
+            }
+            other => {
+                out.push(other);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(out).map_err(|_| DwError::new("form value is not valid UTF-8"))
+}
+
+/// Encodes one form value using the unreserved-set rule.
+fn urlencoded_encode(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char)
+            }
+            b' ' => out.push('+'),
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+fn read_urlencoded(text: &str) -> Result<Value, DwError> {
+    let mut entries = Vec::new();
+    for pair in text.split('&').filter(|pair| !pair.is_empty()) {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        entries.push((
+            urlencoded_decode(key)?,
+            Value::String(urlencoded_decode(value)?),
+        ));
+    }
+    Ok(Value::Object(entries))
+}
+
+fn write_urlencoded(value: &Value) -> Result<String, DwError> {
+    let entries = crate::formats::object_entries(value)?;
+    let mut parts = Vec::with_capacity(entries.len());
+    for (key, item) in entries {
+        let key = urlencoded_encode(key);
+        match item.unwrap_formatted() {
+            Value::Null => parts.push(key),
+            other => parts.push(format!(
+                "{}={}",
+                key,
+                urlencoded_encode(&other.key_string())
+            )),
+        }
+    }
+    Ok(parts.join("&"))
+}
+
+/// Parses Java properties text into an ordered object of strings.
+fn read_properties(text: &str) -> Result<Value, DwError> {
+    let mut entries: Vec<(String, Value)> = Vec::new();
+    for line in text.split('\n') {
+        let line = line.trim_end_matches('\r');
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
+            continue;
+        }
+        let (key, value) = match line.split_once('=') {
+            Some((key, value)) => (key.trim(), value.trim_start()),
+            None => (line.trim(), ""),
+        };
+        entries.push((key.to_string(), Value::String(value.to_string())));
+    }
+    entries.sort_by_key(|entry| entry.1.key_string());
+    Ok(Value::Object(entries))
+}
+
+/// Writes Java properties text with a leading date comment and sorted keys.
+fn write_properties(value: &Value) -> Result<String, DwError> {
+    let entries = crate::formats::object_entries(value)?;
+    let mut sorted: Vec<&(String, Value)> = entries.iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    let stamp = chrono::Local::now().format("%a %b %d %H:%M:%S %Z %Y");
+    let mut lines = vec![format!("#{stamp}")];
+    for (key, item) in sorted {
+        lines.push(format!("{}={}", key, item.unwrap_formatted().key_string()));
+    }
+    Ok(lines.join("\n"))
+}
+
+fn read_ndjson(text: &str, properties: Option<&Value>) -> Result<Value, DwError> {
+    let skip_invalid = property_bool(properties, "skipInvalid", false);
+    let ignore_empty = property_bool(properties, "ignoreEmptyLine", true);
+    let mut items = Vec::new();
+    for line in text.split('\n') {
+        let line = line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            if ignore_empty {
+                continue;
+            }
+            if skip_invalid {
+                continue;
+            }
+            return Err(DwError::new("invalid NDJSON line"));
+        }
+        match crate::json::parse(line) {
+            Ok(value) => items.push(value),
+            Err(error) => {
+                if !skip_invalid {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    Ok(Value::Array(items))
+}
+
+fn write_ndjson(value: &Value, properties: Option<&Value>) -> Result<String, DwError> {
+    let items = match value.unwrap_formatted() {
+        Value::Array(items) => items,
+        other => {
+            return Err(DwError::new(format!(
+                "NDJSON output requires an array, found {}",
+                other.type_name()
+            )))
+        }
+    };
+    let options = crate::json::WriteOptions {
+        indent: false,
+        skip_null_on: property_string(properties, "skipNullOn"),
+        duplicate_key_as_array: false,
+        space_after_colon: false,
+    };
+    let lines: Vec<String> = items
+        .iter()
+        .map(|item| crate::json::write_with(item, &options))
+        .collect();
+    Ok(lines.join("\n"))
+}
+
+/// Returns the value of a supported compatibility flag.
+fn evaluate_compatibility_flag(args: &[RValue]) -> Result<Value, DwError> {
+    let flag = string(args, 0)?;
+    let value = match flag.as_str() {
+        "com.mulesoft.dw.date_minus_back_compatibility" => false,
+        "com.mulesoft.dw.defaultOperator.disableExceptionHandling" => true,
+        "com.mulesoft.dw.javaSqlDateToDate" => true,
+        "com.mulesoft.dw.legacySizeOfNumber" => false,
+        "com.mulesoft.dw.stableOrderBy" => false,
+        "com.mulesoft.dw.stripTrailingZeroes" => true,
+        "com.mulesoft.dw.valueSelector.selectsAlwaysFirst" => false,
+        "com.mulesoft.dw.xml_reader.honourMixedContentStructure" => true,
+        "com.mulesoft.dw.xml_reader.honourXmlDeclarationEncoding" => true,
+        "com.mulesoft.dw.xml_writer.declareXmlNamespace" => false,
+        other => {
+            return Err(DwError::new(format!(
+                "unknown compatibility flag '{other}'"
+            )))
+        }
+    };
+    Ok(Value::Bool(value))
 }
 
 fn write_value(args: &[RValue]) -> Result<Value, DwError> {
@@ -3988,6 +4183,7 @@ fn write_content(
                 indent: property_bool(properties, "indent", true),
                 skip_null_on: property_string(properties, "skipNullOn"),
                 duplicate_key_as_array: property_bool(properties, "duplicateKeyAsArray", false),
+                space_after_colon: true,
             };
             let value = crate::formats::strip_namespace_keys(value, namespaces);
             Ok(Value::String(crate::json::write_with(&value, &options)))
@@ -4008,6 +4204,13 @@ fn write_content(
         "application/yaml" | "application/x-yaml" | "text/yaml" => Ok(Value::String(
             crate::formats::write_yaml(value, properties)?,
         )),
+        "application/x-www-form-urlencoded" => Ok(Value::String(write_urlencoded(value)?)),
+        content_type if is_properties_content_type(content_type) => {
+            Ok(Value::String(write_properties(value)?))
+        }
+        "application/x-ndjson" | "application/x-ldjson" | "application/ndjson" => {
+            Ok(Value::String(write_ndjson(value, properties)?))
+        }
         other => Err(DwError::new(format!("unsupported content type '{other}'"))),
     }
 }
@@ -4376,6 +4579,7 @@ fn apply_updater(new_value: &RValue, old: &Value, index: usize) -> Result<Value,
         }
         RValue::FunctionList(_) => Err(DwError::new("a function list is not a value provider")),
         RValue::Regex(_) => Err(DwError::new("a regular expression is not a value provider")),
+        RValue::Annotation(_) => Err(DwError::new("an annotation is not a value provider")),
     }
 }
 

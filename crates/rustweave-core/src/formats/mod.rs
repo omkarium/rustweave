@@ -33,6 +33,9 @@ pub(crate) fn resolve_format(text: &str) -> String {
         "xml" => "application/xml".to_string(),
         "dw" => "application/dw".to_string(),
         "text" => "text/plain".to_string(),
+        "urlencoded" => "application/x-www-form-urlencoded".to_string(),
+        "properties" => "text/x-java-properties".to_string(),
+        "ndjson" => "application/x-ndjson".to_string(),
         other => other.to_string(),
     }
 }
@@ -96,7 +99,7 @@ pub(crate) fn strip_namespace_keys(value: &Value, namespaces: &[(String, String)
     }
 }
 
-pub(super) fn object_entries(value: &Value) -> Result<&[(String, Value)], DwError> {
+pub(crate) fn object_entries(value: &Value) -> Result<&[(String, Value)], DwError> {
     match value {
         Value::Object(entries) => Ok(entries),
         other => Err(DwError::new(format!(

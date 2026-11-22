@@ -11,6 +11,13 @@ pub struct Param {
     pub type_name: Option<String>,
 }
 
+/// A generic type parameter with an optional upper bound.
+#[derive(Clone, Debug)]
+pub struct TypeParamDef {
+    pub name: String,
+    pub bound: Option<String>,
+}
+
 /// One piece of an interpolated string.
 #[derive(Clone, Debug)]
 pub enum InterpSegment {
@@ -97,6 +104,12 @@ pub enum Expr {
     MetaKey(Box<Expr>, String),
     /// The whole metadata object with `.^`.
     MetaAll(Box<Expr>),
+    /// Metadata assignment with `value <~ {key: value}`.
+    MetaAssign(Box<Expr>, Box<Expr>),
+    /// One or more annotations applied to an expression.
+    Annotated(Vec<(String, Vec<(String, Expr)>)>, Box<Expr>),
+    /// A type declaration inside a `do` block.
+    TypeDecl(String, Vec<String>, String),
 }
 
 /// A pattern in a `match` expression.
@@ -236,6 +249,14 @@ pub fn contains_placeholder(expr: &Expr) -> bool {
             contains_placeholder(key) || contains_placeholder(value) || contains_placeholder(tail)
         }
         Expr::MetaKey(target, _) | Expr::MetaAll(target) => contains_placeholder(target),
+        Expr::MetaAssign(left, right) => contains_placeholder(left) || contains_placeholder(right),
+        Expr::Annotated(annotations, inner) => {
+            annotations
+                .iter()
+                .any(|(_, args)| args.iter().any(|(_, value)| contains_placeholder(value)))
+                || contains_placeholder(inner)
+        }
+        Expr::TypeDecl(..) => false,
         Expr::Interp(parts) => parts.iter().any(|part| match part {
             InterpSegment::Text(_) => false,
             InterpSegment::Expr(expr) => contains_placeholder(expr),

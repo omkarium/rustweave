@@ -118,7 +118,8 @@ The CLI supports JSON, CSV, XML, YAML, text, and binary output, including the `j
 `dw`, and `text` output format IDs and `output ... with writer`. The parser, evaluator, exact
 decimal arithmetic, standard library, and
 supported/unsupported feature list are provided by the `rustweave-core` crate; see its
-documentation. Multipart and data formats other than JSON, CSV, XML, YAML, text, and binary are
+documentation. Multipart and data formats other than JSON, CSV, XML, YAML, URL-encoded forms, Java
+properties, NDJSON, text, and binary are
 not supported yet. The supported `dw::Runtime` subset covers `fail`, `failIf`, `try`, `orElse`,
 and `orElseTry`.
 

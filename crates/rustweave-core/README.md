@@ -171,7 +171,7 @@ assert!(rustweave_core::run("notAFunction(1)", &[]).is_err());
 
 - DataWeave expressions with `%dw 2.0` headers, imports, `var`, `fun`, overloads and defaults.
 - User-defined `type` aliases over built-in, object, array, union, intersection, nested, and
-  forward-referenced types, with `as` coercion and structural `is` checks.
+  forward-referenced types, with generic parameters, `as` coercion, and structural `is` checks.
 - `ns` prefix declarations in headers and `do` blocks, `prefix#name` keys, and XML namespace
   declarations.
 - JSON, CSV, XML, YAML, text, and binary input and output, with reader and writer options.
@@ -200,7 +200,8 @@ See the repository README for the full function list and CLI examples.
 
 ## What is not supported yet
 
-- Multipart and data formats other than JSON, CSV, XML, YAML, text, and binary.
+- Multipart and data formats other than JSON, CSV, XML, YAML, URL-encoded forms, Java properties,
+  NDJSON, text, and binary.
 - The rest of `dw::Runtime` (`eval`, `run`, `wait`, `prop`, and related helpers).
 - Typed `using` declarations and `xsiType`.
 - Lazy or streaming evaluation. This engine evaluates eagerly.

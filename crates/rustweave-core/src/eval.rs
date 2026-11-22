@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Expression evaluator and runtime operators.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::ast::{contains_placeholder, BinOp, Expr, InterpSegment, MatchPattern, Param, UnOp};
@@ -128,6 +129,7 @@ pub fn eval(expr: &Expr, env: &Env) -> Result<RValue, DwError> {
         }
         Expr::Lambda(params, body) => Ok(RValue::Func(Rc::new(Closure {
             params: params.clone(),
+            type_params: Vec::new(),
             body: (**body).clone(),
             env: env.clone(),
         }))),
@@ -196,16 +198,16 @@ pub fn eval(expr: &Expr, env: &Env) -> Result<RValue, DwError> {
                 None => None,
             };
             let (cast_options, metadata) = match options {
-                Some(Value::Object(entries)) if is_cast_options(&entries, &value, type_name) => {
+                Some(Value::Object(entries))
+                    if is_cast_options(&entries, &value, &base_type_name(type_name)) =>
+                {
                     (Some(Value::Object(entries)), None)
                 }
                 Some(Value::Object(entries)) => (None, Some(entries)),
                 other => (other, None),
             };
-            let value = match declared_type(type_name, env) {
-                Some(type_value) => cast_to_type(value, &type_value, cast_options.as_ref(), env)?,
-                None => cast(value, type_name, cast_options.as_ref())?,
-            };
+            let type_value = type_reference(type_name, env)?;
+            let value = cast_to_type(value, &type_value, cast_options.as_ref(), env)?;
             Ok(RValue::Val(match metadata {
                 Some(entries) => value.with_metadata(entries),
                 None => value,
@@ -213,10 +215,8 @@ pub fn eval(expr: &Expr, env: &Env) -> Result<RValue, DwError> {
         }
         Expr::Is(inner, type_name) => {
             let value = as_value(eval(inner, env)?)?;
-            let matches = match declared_type(type_name, env) {
-                Some(type_value) => is_type_value(&value, &type_value, env)?,
-                None => is_type(&value, type_name),
-            };
+            let type_value = type_reference(type_name, env)?;
+            let matches = is_type_value(&value, &type_value, env)?;
             Ok(RValue::Val(Value::Bool(matches)))
         }
         Expr::Default(left, right) => {
@@ -230,7 +230,11 @@ pub fn eval(expr: &Expr, env: &Env) -> Result<RValue, DwError> {
         Expr::Match(subject, arms) => eval_match(subject, arms, env),
         Expr::Do(declarations, body) => {
             let mut local = env.clone();
+            let mut declared_types = std::collections::HashSet::new();
             for (name, value) in declarations {
+                if matches!(value, Expr::TypeDecl(..)) && !declared_types.insert(name.clone()) {
+                    return Err(DwError::new(format!("duplicate type '{name}'")));
+                }
                 let value = eval(value, &local)?;
                 local = local.extend(name.clone(), value);
             }
@@ -280,7 +284,63 @@ pub fn eval(expr: &Expr, env: &Env) -> Result<RValue, DwError> {
             let target = as_value(eval(target, env)?)?;
             Ok(RValue::Val(Value::Object(target.metadata_entries())))
         }
+        Expr::MetaAssign(target, metadata) => {
+            let target = as_value(eval(target, env)?)?;
+            let metadata = as_value(eval(metadata, env)?)?;
+            match metadata {
+                Value::Object(entries) => Ok(RValue::Val(target.with_metadata(entries))),
+                other => Err(DwError::new(format!(
+                    "metadata assignment requires an object, found {}",
+                    other.type_name()
+                ))),
+            }
+        }
+        Expr::Annotated(annotations, inner) => {
+            let value = as_value(eval(inner, env)?)?;
+            let mut entries = value.metadata_entries();
+            for (name, args) in annotations {
+                let key = match env.lookup(name) {
+                    Some(RValue::Annotation(key)) => key,
+                    _ => return Err(DwError::new(format!("unknown annotation '{name}'"))),
+                };
+                if entries.iter().any(|(existing, _)| existing == &key) {
+                    continue;
+                }
+                let argument = args
+                    .iter()
+                    .find(|(arg_name, _)| arg_name == "value")
+                    .ok_or_else(|| DwError::new("annotation requires a 'value' argument"))?;
+                let entry = as_value(eval(&argument.1, env)?)?;
+                entries.push((key, entry));
+            }
+            Ok(RValue::Val(value.with_metadata(entries)))
+        }
+        Expr::TypeDecl(name, params, text) => {
+            let declared = crate::types::parse_declaration(name, params.clone(), text)?;
+            Ok(RValue::Val(Value::Type(Box::new(declared))))
+        }
     }
+}
+
+/// Returns the base type name before any generic arguments.
+fn base_type_name(type_name: &str) -> String {
+    type_name
+        .split('<')
+        .next()
+        .unwrap_or(type_name)
+        .trim()
+        .to_string()
+}
+
+/// Resolves a type reference written in an `as` or `is` expression.
+fn type_reference(type_name: &str, env: &Env) -> Result<TypeValue, DwError> {
+    let base = base_type_name(type_name);
+    if base == type_name {
+        if let Some(declared) = declared_type(type_name, env) {
+            return Ok(declared);
+        }
+    }
+    crate::types::parse_type_text(type_name)
 }
 
 /// Reports whether an `as Type { ... }` map selects cast options rather than metadata.
@@ -911,6 +971,17 @@ fn eval_call(callee: &Expr, args: &[Expr], env: &Env) -> Result<RValue, DwError>
         }
         RValue::Func(closure) => {
             let values = eval_args(args, env)?;
+            let required = closure
+                .params
+                .iter()
+                .filter(|param| param.default.is_none())
+                .count();
+            if values.len() < required {
+                return Err(DwError::new("too few arguments for function"));
+            }
+            if values.len() > closure.params.len() {
+                return Err(DwError::new("too many arguments for function"));
+            }
             call_closure(&closure, &values)
         }
         RValue::Overloads(overloads) => {
@@ -923,7 +994,7 @@ fn eval_call(callee: &Expr, args: &[Expr], env: &Env) -> Result<RValue, DwError>
             let values = eval_args(args, env)?;
             call_sequence(&functions, left_to_right, &values)
         }
-        RValue::FunctionList(_) | RValue::Regex(_) | RValue::Val(_) => {
+        RValue::FunctionList(_) | RValue::Regex(_) | RValue::Annotation(_) | RValue::Val(_) => {
             Err(DwError::new("value is not callable"))
         }
     }
@@ -940,11 +1011,28 @@ fn eval_args(args: &[Expr], env: &Env) -> Result<Vec<RValue>, DwError> {
 
 /// Calls a closure, applying defaults for omitted arguments.
 fn call_closure(closure: &Closure, args: &[RValue]) -> Result<RValue, DwError> {
+    let required = closure
+        .params
+        .iter()
+        .filter(|param| param.default.is_none())
+        .count();
+    let _ = required;
+    check_bounds(closure, args)?;
+    let leading = closure
+        .params
+        .first()
+        .map(|param| param.default.is_some())
+        .unwrap_or(false);
+    let offset = if leading {
+        closure.params.len().saturating_sub(args.len())
+    } else {
+        0
+    };
     let mut env = closure.env.clone();
     for (index, param) in closure.params.iter().enumerate() {
-        let value = match args.get(index) {
-            Some(value) => value.clone(),
-            None => match &param.default {
+        let value = match args.get(index.wrapping_sub(offset)) {
+            Some(value) if index >= offset => value.clone(),
+            _ => match &param.default {
                 Some(default) => eval(default, &env)?,
                 None => RValue::Val(Value::Null),
             },
@@ -952,6 +1040,49 @@ fn call_closure(closure: &Closure, args: &[RValue]) -> Result<RValue, DwError> {
         env = env.extend(param.name.clone(), value);
     }
     eval(&closure.body, &env)
+}
+
+/// Reports whether a parameter type mentions a generic type parameter.
+fn mentions_type_param(type_name: &str, type_params: &[crate::ast::TypeParamDef]) -> bool {
+    type_params.iter().any(|param| {
+        type_name
+            .split(|character: char| !character.is_alphanumeric() && character != '_')
+            .any(|word| word == param.name)
+    })
+}
+
+/// Checks generic upper bounds against the supplied arguments.
+fn check_bounds(closure: &Closure, args: &[RValue]) -> Result<(), DwError> {
+    for type_param in &closure.type_params {
+        let Some(bound) = &type_param.bound else {
+            continue;
+        };
+        for (index, param) in closure.params.iter().enumerate() {
+            let Some(type_name) = &param.type_name else {
+                continue;
+            };
+            if !mentions_type_param(type_name, std::slice::from_ref(type_param)) {
+                continue;
+            }
+            if let Some(RValue::Val(value)) = args.get(index) {
+                if !value_satisfies_bound(value, bound) {
+                    return Err(DwError::new(format!(
+                        "value does not satisfy the bound for type parameter '{}'",
+                        type_param.name
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Tests a runtime value against a single simple bound name.
+fn value_satisfies_bound(value: &Value, bound: &str) -> bool {
+    match crate::types::parse_type_text(bound) {
+        Ok(type_value) => is_resolved(value, &type_value),
+        Err(_) => is_type(value, bound),
+    }
 }
 
 /// Calls a runtime function value with already evaluated arguments.
@@ -967,7 +1098,7 @@ pub fn call_value(callee: &RValue, args: &[RValue]) -> Result<RValue, DwError> {
         RValue::Sequence(functions, left_to_right) => {
             call_sequence(functions, *left_to_right, args)
         }
-        RValue::FunctionList(_) | RValue::Regex(_) | RValue::Val(_) => {
+        RValue::FunctionList(_) | RValue::Regex(_) | RValue::Annotation(_) | RValue::Val(_) => {
             Err(DwError::new("value is not callable"))
         }
     }
@@ -1007,6 +1138,9 @@ fn select_overload<'a>(overloads: &'a [Rc<Closure>], args: &[RValue]) -> Option<
         let mut compatible = true;
         for (arg, param) in args.iter().zip(closure.params.iter()) {
             match &param.type_name {
+                Some(type_name) if mentions_type_param(type_name, &closure.type_params) => {
+                    score += 1;
+                }
                 Some(type_name) => {
                     if type_matches(arg, type_name) {
                         score += 2;
@@ -1557,36 +1691,70 @@ fn declared_type(name: &str, env: &Env) -> Option<TypeValue> {
 
 /// Expands aliases and forward references in a type expression.
 fn resolve_type(value: &TypeValue, env: &Env, depth: usize) -> Result<TypeValue, DwError> {
+    resolve_type_sub(value, env, depth, &HashMap::new())
+}
+
+/// Expands aliases while substituting generic type parameters.
+fn resolve_type_sub(
+    value: &TypeValue,
+    env: &Env,
+    depth: usize,
+    substitutions: &HashMap<String, TypeValue>,
+) -> Result<TypeValue, DwError> {
     if depth > 64 {
         return Err(DwError::new("type alias chain is too deep"));
     }
     match value {
-        TypeValue::Declared { inner, .. } => resolve_type(inner, env, depth + 1),
+        TypeValue::Declared { inner, .. } => resolve_type_sub(inner, env, depth + 1, substitutions),
         TypeValue::Ref(name) => {
+            if let Some(resolved) = substitutions.get(name) {
+                return Ok(resolved.clone());
+            }
             if let Some(declared) = declared_type(name, env) {
-                resolve_type(&declared, env, depth + 1)
+                resolve_type_sub(&declared, env, depth + 1, substitutions)
             } else if let Some(builtin) = crate::types::builtin(name) {
                 Ok(builtin)
             } else {
                 Err(DwError::new(format!("unknown type '{name}'")))
             }
         }
-        TypeValue::Meta(inner, _) => resolve_type(inner, env, depth + 1),
-        TypeValue::Array(item) => Ok(TypeValue::Array(Box::new(resolve_type(
+        TypeValue::Apply(name, arguments) => {
+            let arguments = arguments
+                .iter()
+                .map(|argument| resolve_type_sub(argument, env, depth + 1, substitutions))
+                .collect::<Result<Vec<_>, _>>()?;
+            if let Some(declared) = declared_type(name, env) {
+                if let TypeValue::Declared { params, inner, .. } = &declared {
+                    let mut local = substitutions.clone();
+                    for (param, argument) in params.iter().zip(arguments.iter()) {
+                        local.insert(param.clone(), argument.clone());
+                    }
+                    return resolve_type_sub(inner, env, depth + 1, &local);
+                }
+                resolve_type_sub(&declared, env, depth + 1, substitutions)
+            } else if let Some(builtin) = crate::types::builtin(name) {
+                Ok(builtin)
+            } else {
+                Err(DwError::new(format!("unknown type '{name}'")))
+            }
+        }
+        TypeValue::Meta(inner, _) => resolve_type_sub(inner, env, depth + 1, substitutions),
+        TypeValue::Array(item) => Ok(TypeValue::Array(Box::new(resolve_type_sub(
             item,
             env,
             depth + 1,
+            substitutions,
         )?))),
         TypeValue::Union(items) => Ok(TypeValue::Union(
             items
                 .iter()
-                .map(|item| resolve_type(item, env, depth + 1))
+                .map(|item| resolve_type_sub(item, env, depth + 1, substitutions))
                 .collect::<Result<Vec<_>, _>>()?,
         )),
         TypeValue::Intersection(items) => Ok(TypeValue::Intersection(
             items
                 .iter()
-                .map(|item| resolve_type(item, env, depth + 1))
+                .map(|item| resolve_type_sub(item, env, depth + 1, substitutions))
                 .collect::<Result<Vec<_>, _>>()?,
         )),
         TypeValue::Object(fields) => {
@@ -1596,10 +1764,12 @@ fn resolve_type(value: &TypeValue, env: &Env, depth: usize) -> Result<TypeValue,
                     let attributes = field
                         .attributes
                         .iter()
-                        .map(|attribute| resolve_field(attribute, env, depth + 1))
+                        .map(|attribute| {
+                            resolve_field_sub(attribute, env, depth + 1, substitutions)
+                        })
                         .collect::<Result<Vec<_>, _>>()?;
                     Ok(TypeField {
-                        value: resolve_type(&field.value, env, depth + 1)?,
+                        value: resolve_type_sub(&field.value, env, depth + 1, substitutions)?,
                         attributes,
                         ..field.clone()
                     })
@@ -1611,15 +1781,20 @@ fn resolve_type(value: &TypeValue, env: &Env, depth: usize) -> Result<TypeValue,
     }
 }
 
-/// Resolves the type of a field, including its nested fields.
-fn resolve_field(field: &TypeField, env: &Env, depth: usize) -> Result<TypeField, DwError> {
+/// Resolves a field type with generic substitutions.
+fn resolve_field_sub(
+    field: &TypeField,
+    env: &Env,
+    depth: usize,
+    substitutions: &HashMap<String, TypeValue>,
+) -> Result<TypeField, DwError> {
     let attributes = field
         .attributes
         .iter()
-        .map(|attribute| resolve_field(attribute, env, depth + 1))
+        .map(|attribute| resolve_field_sub(attribute, env, depth + 1, substitutions))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(TypeField {
-        value: resolve_type(&field.value, env, depth + 1)?,
+        value: resolve_type_sub(&field.value, env, depth + 1, substitutions)?,
         attributes,
         ..field.clone()
     })

@@ -52,6 +52,8 @@ pub struct WriteOptions {
     pub skip_null_on: Option<String>,
     /// Converts duplicate object keys into arrays of values.
     pub duplicate_key_as_array: bool,
+    /// Inserts a space after the colon between a key and its value.
+    pub space_after_colon: bool,
 }
 
 impl WriteOptions {
@@ -61,6 +63,7 @@ impl WriteOptions {
             indent: true,
             skip_null_on: None,
             duplicate_key_as_array: false,
+            space_after_colon: true,
         }
     }
 }
@@ -185,7 +188,7 @@ fn write_value_options(value: &Value, level: usize, out: &mut String, options: &
                     for (index, (key, item)) in entries.iter().enumerate() {
                         indent(level + 1, out);
                         write_string(key, out);
-                        out.push_str(": ");
+                        push_colon(out, options);
                         match item {
                             Value::Array(items)
                                 if options.duplicate_key_as_array
@@ -208,7 +211,7 @@ fn write_value_options(value: &Value, level: usize, out: &mut String, options: &
                         out.push(',');
                     }
                     write_string(key, out);
-                    out.push_str(": ");
+                    push_colon(out, options);
                     match item {
                         Value::Array(items)
                             if options.duplicate_key_as_array && is_duplicate_key(source, key) =>
@@ -310,6 +313,15 @@ fn write_value(value: &Value, level: usize, out: &mut String) {
     }
 }
 
+/// Appends the separator between an object key and its value.
+fn push_colon(out: &mut String, options: &WriteOptions) {
+    if options.space_after_colon {
+        out.push_str(": ");
+    } else {
+        out.push(':');
+    }
+}
+
 /// Appends two spaces per indentation level.
 fn indent(level: usize, out: &mut String) {
     for _ in 0..level {
@@ -323,7 +335,6 @@ fn write_string(text: &str, out: &mut String) {
     for c in text.chars() {
         match c {
             '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),

@@ -403,6 +403,12 @@ impl Function {
         "Reads and parses content from a URL."
     );
     index_function!(
+        CORE_EVALUATE_COMPATIBILITY_FLAG,
+        "dw::Core",
+        "evaluateCompatibilityFlag",
+        "Returns the value of a supported compatibility flag."
+    );
+    index_function!(
         CORE_LOG_DEBUG,
         "dw::Core",
         "logDebug",
@@ -2170,6 +2176,7 @@ impl Function {
         Self::CORE_READ,
         Self::CORE_WRITE,
         Self::CORE_READ_URL,
+        Self::CORE_EVALUATE_COMPATIBILITY_FLAG,
         Self::CORE_LOG_DEBUG,
         Self::CORE_LOG_INFO,
         Self::CORE_LOG_WARN,

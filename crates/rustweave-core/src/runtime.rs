@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use crate::ast::{Expr, Param};
+use crate::ast::{Expr, Param, TypeParamDef};
 use crate::value::Value;
 
 /// A value that can appear while evaluating an expression.
@@ -19,6 +19,8 @@ pub enum RValue {
     Overloads(Vec<Rc<Closure>>),
     /// A name resolved to a standard-library function.
     Builtin(&'static str),
+    /// An annotation definition with its metadata key.
+    Annotation(String),
     /// An array whose elements include function values.
     FunctionList(Vec<RValue>),
     /// A composed function pipeline and its application order.
@@ -28,6 +30,7 @@ pub enum RValue {
 /// A user-defined function with its captured environment.
 pub struct Closure {
     pub params: Vec<Param>,
+    pub type_params: Vec<TypeParamDef>,
     pub body: Expr,
     pub env: Env,
 }

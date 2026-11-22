@@ -238,6 +238,15 @@ fn xml_scalar(value: &Value) -> Result<String, DwError> {
     }
 }
 
+/// Reports whether a value carries `cdata=true` metadata.
+fn is_cdata(value: &Value) -> bool {
+    value
+        .metadata()
+        .and_then(|entries| entries.iter().rev().find(|(key, _)| key == "cdata"))
+        .map(|(_, value)| matches!(value.unwrap_formatted(), Value::Bool(true)))
+        .unwrap_or(false)
+}
+
 fn write_xml_element(
     out: &mut String,
     name: &str,
@@ -256,6 +265,7 @@ fn write_xml_element(
 
     let mut attributes = Vec::new();
     let mut text = None;
+    let mut text_is_cdata = false;
     let mut children = Vec::new();
     let mut child_scope = scope.to_vec();
     let element_name = match namespace_key(name, namespaces) {
@@ -285,6 +295,7 @@ fn write_xml_element(
                     let attribute_value = xml_scalar(item)?;
                     attributes.push((attribute.to_string(), attribute_value));
                 } else if key == &options.text_key {
+                    text_is_cdata = is_cdata(item);
                     text = Some(xml_scalar(item)?);
                 } else if !(item.is_null()
                     && matches!(
@@ -308,7 +319,10 @@ fn write_xml_element(
                 attributes.push(("xsi:nil".to_string(), "true".to_string()));
             }
         }
-        other => text = Some(xml_scalar(other)?),
+        other => {
+            text_is_cdata = is_cdata(other);
+            text = Some(xml_scalar(other)?);
+        }
     }
 
     let has_body = !children.is_empty()
@@ -335,7 +349,13 @@ fn write_xml_element(
     }
     out.push('>');
     if let Some(text) = text {
-        out.push_str(&escape_xml(&text, options.escape_cr));
+        if text_is_cdata {
+            out.push_str("<![CDATA[");
+            out.push_str(&text);
+            out.push_str("]]>");
+        } else {
+            out.push_str(&escape_xml(&text, options.escape_cr));
+        }
     }
     let had_children = !children.is_empty();
     for (child_name, child) in children {
