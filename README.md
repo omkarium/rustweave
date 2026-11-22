@@ -187,12 +187,19 @@ If there is no header, the whole text is the body. Expressions include:
 - `update` expressions in the form `value update selector with newValue`
 - `match`/`case` with type, named-literal, guard, regex-capture, `[head ~ tail]`, `[]`,
   `{key: value ~ tail}`, and `{}` patterns, plus an optional `else` arm
-- `do` blocks with one or more local variables and any body expression, including `if`/`else` and
-  nested `do`
+- `do` blocks with local `var`, `fun`, `type`, and `ns` declarations and any body expression,
+  including `if`/`else` and nested `do`
 - `using (name = expression, ...) body` prefix bindings
 - object head-tail spread with `{ key: value ~ tail }`, including dynamic head keys
-- value metadata with `value as Type { ... }`, `value.^key`, and `value.^`
-- the `json`, `csv`, `xml`, `dw`, and `text` output format IDs, plus `output ... with writer`
+- value metadata with `value as Type { ... }`, `value <~ {key: value}`, `value.^key`, and `value.^`
+- `@Metadata` annotation definitions and their use on expressions, including XML CDATA
+- named imports with aliases, such as `import upper as up from dw::Core`
+- function defaults that form a leading or trailing group, with right-to-left binding for leading
+  defaults
+- backtick strings with `$(...)` interpolation and `` \` ``/`\$` escapes
+- generic type parameters on functions and type aliases, including `<:` bounds and nested aliases
+- the `json`, `csv`, `xml`, `yaml`, `dw`, `text`, `urlencoded`, `properties`, and `ndjson` output
+  format IDs, plus `output ... with writer`
 
 Object types enforce required fields and field types during `as`; optional fields may be absent and
 extra fields are kept. Array element types are not checked by `as` or `is`. A union coerces to a
@@ -395,14 +402,24 @@ Module-by-module examples with full scripts, commands, and expected output are i
 
 ## Structured formats
 
-CSV, XML, and YAML are available through `read`, `write`, `readUrl`, and the `output` header.
-Header output also accepts the format IDs `json`, `csv`, `xml`, `dw`, and `text`, and the
+CSV, XML, YAML, URL-encoded form data, Java properties, and NDJSON are available through `read`,
+`write`, `readUrl`, and the `output` header. Header output also accepts the format IDs `json`,
+`csv`, `xml`, `yaml`, `dw`, `text`, `urlencoded`, `properties`, and `ndjson`, and the
 `output <mime or id> with <writer>` form. MIME matching ignores case and trims parameters such as
 `; charset=UTF-8`:
 
 - CSV: `application/csv`, `text/csv`
 - XML: `application/xml`, `text/xml`
 - YAML: `application/yaml`, `application/x-yaml`, `text/yaml`
+- URL-encoded: `application/x-www-form-urlencoded`
+- Java properties: `text/x-java-properties`, `*/x-java-properties`, `*/properties`
+- NDJSON: `application/x-ndjson`, `application/x-ldjson`
+
+The URL-encoded writer keeps object order, writes spaces as `+`, percent-encodes other reserved
+characters, and writes a null value as a bare key. The properties reader ignores `#` and `!`
+comments, keeps values as strings, and the writer emits a leading `#` date comment followed by
+entries in ascending key order. NDJSON reads one JSON value per non-empty line and writes an array
+as compact JSON lines; `skipInvalid` and `skipNullOn` are supported.
 
 Format IDs map to the corresponding writer, and `with` chooses the writer without changing the
 declared type. An unknown writer is an error.
@@ -541,7 +558,8 @@ output application/json
 `round`, `pow`, `sqrt`, `mod`, `isInteger`, `isDecimal`, `isOdd`, `isEven`, `isBlank`, `minBy`,
 `maxBy`, `max`, `min`, `avg`, `then`, `onNull`, `matches`, `match`, `scan`, `typeOf`, `random`,
 `randomInt`, `uuid`, `log`, `daysBetween`, `isLeapYear`, `now`, `read`, `write`, `readUrl`,
-`logDebug`, `logInfo`, `logWarn`, `logError`, `logWith`, `plusPlus`, `minusMinus`
+`evaluateCompatibilityFlag`, `logDebug`, `logInfo`, `logWarn`, `logError`, `logWith`, `plusPlus`,
+`minusMinus`
 
 ### dw::core::Arrays
 
@@ -659,10 +677,11 @@ error class and message.
 
 ## Scope
 
-The current release targets JSON, CSV, XML, and YAML output and the expression and
-standard-library surface listed above, including date/time, period, binary, type, tree, coercion,
-value, math, URL, diff, crypto, timer, and runtime error-handling helpers. Multipart and other
-data formats are outside the current scope.
+The current release targets JSON, CSV, XML, YAML, URL-encoded, Java properties, and NDJSON output
+and the expression and standard-library surface listed above, including date/time, period, binary,
+type, tree, coercion, value, math, URL, diff, crypto, timer, and runtime error-handling helpers.
+Multipart, Excel, Avro, Protobuf, Flat File, Copybook, and POJO formats are outside the current
+scope.
 
 ## Development
 

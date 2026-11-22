@@ -2,7 +2,7 @@
 
 The module guides below put a complete DataWeave script and its expected output side by side. Each
 one uses every function listed for that module, so the examples show how the functions combine
-rather than isolating one call at a time. Together they cover all 350 namespace/name entries in the
+rather than isolating one call at a time. Together they cover all 351 namespace/name entries in the
 function index.
 
 Build once from the repository root:
@@ -18,7 +18,7 @@ prefer to build on demand. The runnable copies live in [`scripts/`](scripts/).
 
 | Module | Functions | Guide |
 | --- | ---: | --- |
-| `dw::Core` | 74 | [core.md](core.md) |
+| `dw::Core` | 75 | [core.md](core.md) |
 | `dw::core::Arrays` | 19 | [arrays.md](arrays.md) |
 | `dw::core::Strings` | 47 | [strings.md](strings.md) |
 | `dw::core::Objects` | 9 | [objects.md](objects.md) |
@@ -46,6 +46,9 @@ of functions shown.
 [types-and-namespaces.md](types-and-namespaces.md) shows declared types, namespace prefixes, and
 output format IDs.
 [runtime-errors.md](runtime-errors.md) shows `dw::Runtime` error capture and fallbacks.
+[completion.md](completion.md) shows function defaults, generic aliases, metadata annotations,
+named import aliases, backtick strings, XML CDATA, and the URL-encoded, Java properties, and NDJSON
+formats.
 [format-options.md](format-options.md) shows JSON, CSV, and XML reader/writer options.
 [combined.md](combined.md) combines Core, Arrays, Objects, and Tree in one inventory report.
 [scenarios.md](scenarios.md) contains three larger business-style pipelines with input files from
